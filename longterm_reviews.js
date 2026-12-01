@@ -1,6 +1,6 @@
 // ============================================================
 // 長期レビューシステム (半年 / 年次)
-// モデル: Claude Opus 4.6（自動トリガー時）/ Gemini（フォールバック）
+// モデル: Claude Opus 5.5（自動トリガー時）/ Gemini（フォールバック）
 // ============================================================
 
 // ============================================================
@@ -15,11 +15,31 @@
  *
  * - 同じ期間のレビューは一度完了したら再送しない（REVIEW_DONE_*）
  * - 複数のトリガーが同時に動いても、実行中フラグ（REVIEW_RUN_STARTED_AT）で1つだけが処理する
- * - 失敗したレビューは、同じ日に別のトリガーが動けば再試行される
+ * - 月末に完了しなかったレビュー（生成失敗・実行時間切れ）は、翌月 LIMITS.PERIOD_REVIEW_RETRY_DAYS 日まで毎日再試行する
  */
 function checkAndSendPeriodReviews() {
-  var steps = getDuePeriodReviewSteps(new Date());
-  if (steps.length === 0) return;
+  runPeriodReviewSteps(getDuePeriodReviewSteps(new Date()));
+}
+
+/**
+ * 手動実行用（GASエディタから実行）: 先月分の期末レビューのうち、未完了のものを今すぐ送る
+ * 自動の再試行期間（翌月 LIMITS.PERIOD_REVIEW_RETRY_DAYS 日まで）を過ぎてしまった場合の復旧に使う。
+ * 完了済みのレビューは送らないので、誤って何度実行しても二重には届かない。
+ */
+function sendPreviousMonthPeriodReviews() {
+  var now = new Date();
+  var prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  runPeriodReviewSteps(buildPeriodReviewSteps(prev.getFullYear(), prev.getMonth() + 1));
+}
+
+/**
+ * 期末レビューのステップを順番に実行する
+ * 前のステップが完了しなかった場合、後のステップ（それを材料にする半年・年次）は実行せず次回に回す。
+ * @param {Array<{name: string, doneKey: string, period: string, run: function(): boolean}>} steps
+ */
+function runPeriodReviewSteps(steps) {
+  var isPending = function (step) { return PROPS.getProperty(step.doneKey) !== step.period; };
+  if (!steps.some(isPending)) return;   // 完了済みの日は実行フラグも取らずに終わる
 
   if (!acquireReviewRun()) {
     console.log('期末レビューは別の実行が処理中のためスキップします');
@@ -29,8 +49,18 @@ function checkAndSendPeriodReviews() {
     // タイムアウト済みの待機写真を先に確定（後から過去日付で記録されて集計から漏れるのを防ぐ）
     flushStalePendingImage();
 
-    steps.forEach(function (step) {
-      if (PROPS.getProperty(step.doneKey) === step.period) return;   // 完了済み
+    for (var i = 0; i < steps.length; i++) {
+      var step = steps[i];
+      if (!isPending(step)) continue;   // 完了済み
+
+      var remainingMs = getRemainingExecutionMs();
+      if (remainingMs < LIMITS.REVIEW_STEP_MIN_REMAINING_MS) {
+        // 途中で強制終了されると失敗通知も送れないため、始める前に次回へ回す
+        console.warn('実行時間の残りが ' + Math.round(remainingMs / 1000) + '秒のため、' + step.name + '以降は次回に回します');
+        notifyOwner('⏳ 実行時間が足りないため、' + describePendingSteps(steps.slice(i)) + 'は' + describeRetrySchedule(new Date()));
+        return;
+      }
+
       var done = false;
       try {
         done = step.run();
@@ -38,37 +68,88 @@ function checkAndSendPeriodReviews() {
         console.error(step.name + 'エラー:', e);
         notifyOwner('⚠️ ' + step.name + 'の生成に失敗しました: ' + e.message);
       }
-      if (done) PROPS.setProperty(step.doneKey, step.period);
-    });
+      if (!done) {
+        notifyOwner('🔁 ' + describePendingSteps(steps.slice(i)) + 'は' + describeRetrySchedule(new Date()));
+        return;
+      }
+      PROPS.setProperty(step.doneKey, step.period);
+    }
   } finally {
     PROPS.deleteProperty('REVIEW_RUN_STARTED_AT');
   }
 }
 
 /**
+ * 未完了のステップ名を「月次レビュー・半年レビュー」のように並べる（通知用）
+ * @param {Array<{name: string, doneKey: string, period: string}>} steps
+ * @returns {string}
+ */
+function describePendingSteps(steps) {
+  return steps
+    .filter(function (step) { return PROPS.getProperty(step.doneKey) !== step.period; })
+    .map(function (step) { return step.name + '（' + step.period + '）'; })
+    .join('・');
+}
+
+/**
+ * 次にいつ再試行されるかの説明文を返す（通知用）
+ * @param {Date} now
+ * @returns {string}
+ */
+function describeRetrySchedule(now) {
+  var tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  var retryDays = LIMITS.PERIOD_REVIEW_RETRY_DAYS;
+  // 月末なら翌月、翌月に入っているなら今月の retryDays 日が再試行の最終日
+  var deadline = tomorrow.getDate() === 1
+    ? new Date(tomorrow.getFullYear(), tomorrow.getMonth(), retryDays)
+    : new Date(now.getFullYear(), now.getMonth(), retryDays);
+  if (tomorrow <= deadline) {
+    return '明日以降のトリガーで自動的に再試行します（' + (deadline.getMonth() + 1) + '/' + deadline.getDate() + 'まで）。';
+  }
+  return '自動の再試行期間を過ぎるため、必要ならGASエディタで sendPreviousMonthPeriodReviews を実行してください。';
+}
+
+/**
  * 今日実行すべき期末レビューを、実行順に返す
+ * - 月末: その月の月次（＋6月・12月は半年、12月は年次）
+ * - 翌月1日〜LIMITS.PERIOD_REVIEW_RETRY_DAYS日: 前月分（完了済みのものは runPeriodReviewSteps が飛ばす）
  * @param {Date} now
  * @returns {Array<{name: string, doneKey: string, period: string, run: function(): boolean}>}
  */
 function getDuePeriodReviewSteps(now) {
   var tomorrow = new Date(now);
   tomorrow.setDate(tomorrow.getDate() + 1);
-  if (tomorrow.getDate() !== 1) return [];   // 月末以外は何もしない
+  if (tomorrow.getDate() === 1) {
+    return buildPeriodReviewSteps(now.getFullYear(), now.getMonth() + 1);
+  }
+  if (now.getDate() <= LIMITS.PERIOD_REVIEW_RETRY_DAYS) {
+    var prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    return buildPeriodReviewSteps(prev.getFullYear(), prev.getMonth() + 1);
+  }
+  return [];
+}
 
-  var year = now.getFullYear();
-  var month = now.getMonth() + 1;
+/**
+ * 指定した月の期末レビューのステップを、実行順に返す
+ * @param {number} year
+ * @param {number} month - 1〜12
+ * @returns {Array<{name: string, doneKey: string, period: string, run: function(): boolean}>}
+ */
+function buildPeriodReviewSteps(year, month) {
   var steps = [{
     name: '月次レビュー',
     doneKey: 'REVIEW_DONE_MONTHLY',
     period: year + '-' + String(month).padStart(2, '0'),
-    run: sendMonthlyReview
+    run: function () { return sendMonthlyReview({ year: year, month: month }); }
   }];
   if (month === 6 || month === 12) {
+    var half = month === 6 ? 1 : 2;
     steps.push({
       name: '半年レビュー',
       doneKey: 'REVIEW_DONE_HALFYEAR',
-      period: year + '-H' + (month === 6 ? 1 : 2),
-      run: sendHalfYearReview
+      period: year + '-H' + half,
+      run: function () { return sendHalfYearReview({ year: year, half: half }); }
     });
   }
   if (month === 12) {
@@ -76,7 +157,7 @@ function getDuePeriodReviewSteps(now) {
       name: '年次レビュー',
       doneKey: 'REVIEW_DONE_ANNUAL',
       period: String(year),
-      run: sendAnnualReview
+      run: function () { return sendAnnualReview({ year: year }); }
     });
   }
   return steps;
@@ -107,20 +188,23 @@ function checkAndSendAnnualReview() { checkAndSendPeriodReviews(); }
 // ============================================================
 
 /**
- * 半年レビューを生成・送信する（6/30・12/31 に、当月の月次レビューの後で呼ばれる）
+ * 半年レビューを生成・送信する（6/30・12/31 に、当月の月次レビューの後で呼ばれる。失敗時は翌月初めに再試行）
+ * @param {{year: number, half: number}} [target] - 対象の年と半期（1: 上半期, 2: 下半期）。省略時は実行日から決める
  * @returns {boolean} 完了したか
  */
-function sendHalfYearReview() {
+function sendHalfYearReview(target) {
   if (!LINE_USER_ID) return false;
   try {
     var now = new Date();
-    var isFirstHalf = now.getMonth() < 6;
+    // トリガーから直接呼ばれた場合はイベントオブジェクトが渡るので、年と半期を持つときだけ使う
+    var targetYear = target && typeof target.year === 'number' ? target.year : now.getFullYear();
+    var isFirstHalf = target && typeof target.half === 'number' ? target.half === 1 : now.getMonth() < 6;
     var half = isFirstHalf ? '上半期' : '下半期';
-    var yearHalf = now.getFullYear() + '年 ' + half;
+    var yearHalf = targetYear + '年 ' + half;
 
     // 対象半期（1〜6月 / 7〜12月）の月次レビューだけを使う
     var allMonthly = getMonthlyReviewHistory();
-    var recentMonthly = filterMonthlyReviewsByRange(allMonthly, now.getFullYear(), isFirstHalf ? 1 : 7, isFirstHalf ? 6 : 12);
+    var recentMonthly = filterMonthlyReviewsByRange(allMonthly, targetYear, isFirstHalf ? 1 : 7, isFirstHalf ? 6 : 12);
 
     if (recentMonthly.length === 0) {
       pushLineMessage('📊 ' + yearHalf + 'の月次レビューの蓄積がないため、半年レビューを生成できません。');
@@ -154,14 +238,15 @@ function sendHalfYearReview() {
 }
 
 /**
- * 年次レビューを生成・送信する（12/31 に、月次・半年レビューの後で呼ばれる）
+ * 年次レビューを生成・送信する（12/31 に、月次・半年レビューの後で呼ばれる。失敗時は翌年1月初めに再試行）
+ * @param {{year: number}} [target] - 対象年（省略時は実行日の年）
  * @returns {boolean} 完了したか
  */
-function sendAnnualReview() {
+function sendAnnualReview(target) {
   if (!LINE_USER_ID) return false;
   try {
-    var now = new Date();
-    var yearNumber = now.getFullYear();
+    // トリガーから直接呼ばれた場合はイベントオブジェクトが渡るので、年を持つときだけ使う
+    var yearNumber = target && typeof target.year === 'number' ? target.year : new Date().getFullYear();
     var year = yearNumber + '年';
 
     // 対象年の月次・半年レビューだけを使う（前年の年次レビューが失敗して残っていても混ざらない）

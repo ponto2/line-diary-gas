@@ -189,21 +189,29 @@ function sendWeeklyReview() {
 }
 
 /**
- * 月次レビューを生成・送信する（月末に checkAndSendPeriodReviews から呼ばれる）
- * 対象期間: 前回の月次レビューの集計終了時刻〜現在（初回は当月1日〜現在）
+ * 月次レビューを生成・送信する（checkAndSendPeriodReviews から呼ばれる）
+ * 対象期間: 前回の月次レビューの集計終了時刻〜対象月の終わり（初回は対象月1日から）
+ *   - 月末当日の実行: 現在時刻まで（実行後に書いた日記は翌月分に含まれる）
+ *   - 翌月にずれ込んだ再試行: 対象月の終わり（翌月1日 0:00）まで
  * 前回の続きから集計するので、前月末のトリガー実行後に書いた日記も漏れない。
- * @returns {boolean} 完了したか（false の場合は同日の別トリガーで再試行される）
+ * @param {{year: number, month: number}} [target] - 対象年月（省略時は実行日の年月）
+ * @returns {boolean} 完了したか（false の場合は次回のトリガーで再試行される）
  */
-function sendMonthlyReview() {
+function sendMonthlyReview(target) {
   if (!LINE_USER_ID) {
     console.log("LINE_USER_ID未設定のため月次レビューをスキップします");
     return false;
   }
 
   const now = new Date();
-  const calendarMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-  const targetMonthStart = getReviewWindowStart('LAST_MONTHLY_REVIEW_AT', calendarMonthStart, LIMITS.MONTHLY_REVIEW_WINDOW_MAX_DAYS, now);
-  const targetMonthEnd = now;
+  // トリガーから直接呼ばれた場合はイベントオブジェクトが渡るので、年月を持つときだけ使う
+  const year = typeof target?.year === 'number' ? target.year : now.getFullYear();
+  const month = typeof target?.month === 'number' ? target.month : now.getMonth() + 1;
+  const calendarMonthStart = new Date(year, month - 1, 1);
+  const nextMonthStart = new Date(year, month, 1);
+  const targetMonthEnd = now < nextMonthStart ? now : nextMonthStart;
+  const targetMonthStart = getReviewWindowStart('LAST_MONTHLY_REVIEW_AT', calendarMonthStart, LIMITS.MONTHLY_REVIEW_WINDOW_MAX_DAYS, targetMonthEnd);
+  const targetYearMonth = year + "年" + month + "月";
 
   // 1. 蓄積された週次レビューを取得し、対象期間のもののみフィルタ（保存日は日付単位なので開始日の0時から）
   const allWeeklyReviews = getWeeklyReviewHistory();
@@ -219,8 +227,8 @@ function sendMonthlyReview() {
     return false;
   }
   if (logs.length === 0 && weeklyReviews.length === 0) {
-    pushLineMessage("今月は日記の記録と週次レビューの蓄積がありませんでした。来月は記録してみましょう！📓");
-    PROPS.setProperty('LAST_MONTHLY_REVIEW_AT', now.toISOString());
+    pushLineMessage(targetYearMonth + "は日記の記録と週次レビューの蓄積がありませんでした。来月は記録してみましょう！📓");
+    PROPS.setProperty('LAST_MONTHLY_REVIEW_AT', targetMonthEnd.toISOString());
     return true;
   }
 
@@ -228,8 +236,6 @@ function sendMonthlyReview() {
   const userProfile = PROPS.getProperty('USER_PROFILE') || "ユーザーは目標達成に向けて努力している人物です。";
   const lastMonthlyReview = getLastMonthlyReview();
   const stats = buildLogStatistics(logs);
-  // 開始が前月末になる場合があるため、対象月は実行日（月末）から決める
-  const targetYearMonth = now.getFullYear() + "年" + (now.getMonth() + 1) + "月";
 
   // 全日記本文はfetchMonthlyLogsFromNotion内で取得済みのためsupplementLogsは不要
   const { geminiPrompt, systemPrompt, userMessage } = buildMonthlyReviewPrompt(
@@ -243,22 +249,28 @@ function sendMonthlyReview() {
     const header = "📆 【" + targetYearMonth + " 月次レビュー】\n\n";
     const safeReview = truncateForLine(result.text, 5000 - header.length);
 
-    const statsMsg = { type: 'flex', altText: '📊 ' + targetYearMonth + 'の統計', contents: buildMonthlyStatsFlex(logs, targetMonthStart, targetMonthEnd) };
+    // 集計終了が翌月1日 0:00 の場合に「〜12/1」と表示されないよう、表示上の終了は1ミリ秒前にする
+    const statsEnd = new Date(targetMonthEnd.getTime() - 1);
+    const statsMsg = { type: 'flex', altText: '📊 ' + targetYearMonth + 'の統計', contents: buildMonthlyStatsFlex(logs, targetMonthStart, statsEnd) };
     statsMsg.quickReply = buildCommandQuickReply();
     const messages = [
       { type: 'text', text: header + safeReview },
       statsMsg
     ];
     pushMessages(messages);
-    PROPS.setProperty('LAST_MONTHLY_REVIEW_AT', now.toISOString());
+    PROPS.setProperty('LAST_MONTHLY_REVIEW_AT', targetMonthEnd.toISOString());
     try {
-      saveLastMonthlyReview(result.text);
+      saveLastMonthlyReview(result.text, targetYearMonth);
     } catch (e) {
       console.error("月次レビューの保存に失敗:", e);
     }
 
-    // 月次レビュー送信後、週次レビュー蓄積をクリア（分割保存対応）
-    clearWeeklyReviewHistory();
+    // 月次レビュー送信後、集計に使った週次レビューを削除（翌月に入ってから保存された分は残す）
+    try {
+      removeWeeklyReviewsThrough(targetMonthEnd);
+    } catch (e) {
+      console.error("週次レビュー蓄積の削除に失敗:", e);
+    }
     return true;
   }
   pushLineMessage("月次レビューの生成に失敗しました。\n" + result.error);

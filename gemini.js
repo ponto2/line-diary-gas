@@ -15,8 +15,6 @@ function analyzeWithGemini(text, imageBlob) {
 }
 
 function callGeminiAPI(text, imageBlob, modelName) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${GEMINI_API_KEY}`;
-
   const systemPrompt = buildDiaryAnalysisPrompt();
 
   // ユーザーの入力テキスト
@@ -38,30 +36,43 @@ function callGeminiAPI(text, imageBlob, modelName) {
   }
 
   // タイトル・気分・タグの分類だけなので思考レベルは low で十分（既定の medium は応答が遅い）
-  const fetchWithConfig = generationConfig => UrlFetchApp.fetch(url, {
+  const json = fetchGeminiGenerateContent(modelName, parts, { response_mime_type: "application/json" }, "low");
+
+  // Geminiレスポンスからテキストを取得しパース
+  const rawText = extractGeminiText(json);
+  return JSON.parse(rawText);
+}
+
+/**
+ * Gemini generateContent を呼ぶ（思考レベル指定付き）
+ * thinkingLevel 非対応のモデルで400が返った場合は、思考レベルの指定なしで1回だけ再試行する。
+ * @param {string} modelName
+ * @param {Object[]} parts - contents[0].parts
+ * @param {Object} generationConfig - thinkingConfig 以外の生成設定（空なら {}）
+ * @param {string} thinkingLevel - "low" / "medium" など
+ * @returns {Object} パース済みレスポンス
+ * @throws {Error} HTTPエラー時
+ */
+function fetchGeminiGenerateContent(modelName, parts, generationConfig, thinkingLevel) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${GEMINI_API_KEY}`;
+  const fetchWithConfig = config => UrlFetchApp.fetch(url, {
     method: 'post',
     contentType: 'application/json',
-    payload: JSON.stringify({ contents: [{ parts: parts }], generationConfig: generationConfig }),
+    payload: JSON.stringify({ contents: [{ parts: parts }], generationConfig: config }),
     muteHttpExceptions: true
   });
 
-  let response = fetchWithConfig({
-    response_mime_type: "application/json",
-    thinkingConfig: { thinkingLevel: "low" }
-  });
-  if (response.getResponseCode() === 400) {
-    // thinkingLevel 非対応のモデルの場合は指定なしで再試行
-    console.warn(`[${modelName}] thinkingLevel 指定で400。指定なしで再試行: ${response.getContentText().substring(0, 200)}`);
-    response = fetchWithConfig({ response_mime_type: "application/json" });
+  let response = fetchWithConfig(Object.assign({}, generationConfig, { thinkingConfig: { thinkingLevel: thinkingLevel } }));
+  // thinkingLevel 非対応のモデルの場合だけ指定なしで再試行（他の400で無駄に再送しない）
+  if (response.getResponseCode() === 400 && /thinking/i.test(response.getContentText())) {
+    console.warn(`[${modelName}] thinkingLevel "${thinkingLevel}" 指定で400。指定なしで再試行: ${response.getContentText().substring(0, 200)}`);
+    response = fetchWithConfig(generationConfig);
   }
 
   const code = response.getResponseCode();
   const body = response.getContentText();
   if (code !== 200) throw new Error(`API Error (${code}): ${body.substring(0, 200)}`);
-
-  // Geminiレスポンスからテキストを取得しパース
-  const rawText = extractGeminiText(JSON.parse(body));
-  return JSON.parse(rawText);
+  return JSON.parse(body);
 }
 
 /**
@@ -94,19 +105,6 @@ function extractGeminiText(json) {
  * ※既存のcallGeminiAPIはJSONを強制するため、レビュー用にテキスト版を用意
  */
 function callGeminiForText(prompt, modelName) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${GEMINI_API_KEY}`;
-  const payload = { contents: [{ parts: [{ text: prompt }] }] };
-
-  const response = UrlFetchApp.fetch(url, {
-    method: 'post',
-    contentType: 'application/json',
-    payload: JSON.stringify(payload),
-    muteHttpExceptions: true
-  });
-
-  const code = response.getResponseCode();
-  const body = response.getContentText();
-  if (code !== 200) throw new Error(`API Error (${code}): ${body.substring(0, 200)}`);
-
-  return extractGeminiText(JSON.parse(body));
+  const json = fetchGeminiGenerateContent(modelName, [{ text: prompt }], {}, AI_MODELS.gemini.reviewThinkingLevel);
+  return extractGeminiText(json);
 }

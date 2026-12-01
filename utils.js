@@ -264,7 +264,20 @@ function truncateForLine(text, limit) {
 }
 
 /**
- * Geminiでテキスト生成（モデル自動フォールバック付き）
+ * この実行で使える残り時間（ミリ秒）
+ * UrlFetchApp にはタイムアウトを指定できないため、長いAI呼び出しを始める前にこれで判断する。
+ * @returns {number}
+ */
+function getRemainingExecutionMs() {
+  return LIMITS.EXECUTION_TIME_MAX_MS - (Date.now() - SCRIPT_STARTED_AT);
+}
+
+/**
+ * テキスト生成（Claude → Gemini の順にモデル自動フォールバック）
+ *
+ * GASの実行時間上限（6分）で強制終了されると、失敗通知も送れずに処理が消えてしまう。
+ * そのため各モデルを呼ぶ前に残り時間を確認し、足りなければ以降の候補を打ち切ってエラーを返す。
+ *
  * @param {string} prompt - Gemini用プロンプト（フォールバック専用）
  * @param {string} [systemPrompt] - Claude用システムプロンプト
  * @param {string} [userMessage] - Claude用ユーザーメッセージ
@@ -273,28 +286,51 @@ function truncateForLine(text, limit) {
  * @returns {{text: string, error: string}}
  */
 function generateTextWithFallback(prompt, systemPrompt, userMessage, useClaude, claudeModel) {
-  var errorLog = '';
+  var attempts = [];
 
   // useClaude=true かつ Claude APIキーが設定されている場合のみClaudeを使用
   if (useClaude && CLAUDE_API_KEY && systemPrompt && userMessage) {
-    try {
-      return { text: callClaudeForText(systemPrompt, userMessage, claudeModel), error: '' };
-    } catch (e) {
-      errorLog += '[' + (claudeModel || AI_MODELS.claude.defaultText) + '] ' + e.message + '\n';
-      console.warn('Claude APIエラー、Geminiにフォールバック: ' + e.message);
-    }
+    var claudeName = claudeModel || AI_MODELS.claude.defaultText;
+    attempts.push({ name: claudeName, call: function () { return callClaudeForText(systemPrompt, userMessage, claudeName); } });
   }
-
   // Geminiフォールバック（既存のpromptを使用）
-  for (var i = 0; i < MODEL_CANDIDATES.length; i++) {
-    var model = MODEL_CANDIDATES[i];
+  MODEL_CANDIDATES.forEach(function (model) {
+    attempts.push({ name: model, call: function () { return callGeminiForText(prompt, model); } });
+  });
+
+  var errorLog = '';
+  for (var i = 0; i < attempts.length; i++) {
+    var attempt = attempts[i];
+    var remainingMs = getRemainingExecutionMs();
+    if (remainingMs < LIMITS.AI_CALL_MIN_REMAINING_MS) {
+      var skipped = attempts.slice(i).map(function (a) { return a.name; }).join(', ');
+      var timeMsg = '実行時間の残りが ' + Math.round(remainingMs / 1000) + '秒しかないため、' + skipped + ' の呼び出しを中止しました';
+      console.warn(timeMsg);
+      errorLog += timeMsg + '\n';
+      break;
+    }
+
+    var startedAt = Date.now();
     try {
-      return { text: callGeminiForText(prompt, model), error: '' };
+      var text = attempt.call();
+      console.log('[' + attempt.name + '] 生成成功（' + formatElapsedSeconds(startedAt) + '秒）');
+      return { text: text, error: '' };
     } catch (e) {
-      errorLog += '[' + model + '] ' + e.message + '\n';
+      var line = '[' + attempt.name + '] ' + e.message + '（' + formatElapsedSeconds(startedAt) + '秒）';
+      errorLog += line + '\n';
+      console.warn('AI生成エラー: ' + line + (i + 1 < attempts.length ? ' → 次の候補にフォールバック' : ''));
     }
   }
   return { text: '', error: errorLog };
+}
+
+/**
+ * 経過秒数を小数1桁の文字列で返す（ログ用）
+ * @param {number} startedAt - Date.now() の値
+ * @returns {string}
+ */
+function formatElapsedSeconds(startedAt) {
+  return ((Date.now() - startedAt) / 1000).toFixed(1);
 }
 
 /**
@@ -383,6 +419,24 @@ function clearWeeklyReviewHistory() {
   PROPS.deleteProperty('WEEKLY_REVIEW_COUNT');
   // 旧形式プロパティもクリア
   PROPS.deleteProperty('WEEKLY_REVIEW_HISTORY');
+}
+
+/**
+ * 指定時刻までに保存された週次レビューを削除し、それより後のものだけを残す（月次レビュー送信後に呼び出す）
+ * 月末に失敗した月次レビューを翌月に再試行した場合、翌月に入ってから保存された週次レビューまで消さないようにする。
+ * @param {Date} end - 月次レビューの集計終了時刻（この日付以前に保存されたものを削除）
+ */
+function removeWeeklyReviewsThrough(end) {
+  var remaining = getWeeklyReviewHistory().filter(function (review) {
+    var d = new Date(review.date);
+    return !isNaN(d.getTime()) && d > end;
+  });
+  clearWeeklyReviewHistory();
+  if (remaining.length === 0) return;
+  remaining.forEach(function (review, i) {
+    PROPS.setProperty('WEEKLY_REVIEW_' + i, JSON.stringify(review));
+  });
+  PROPS.setProperty('WEEKLY_REVIEW_COUNT', String(remaining.length));
 }
 
 /**
@@ -482,8 +536,10 @@ function parseReviewYearMonth(review) {
 /**
  * 月次レビューを分割保存（最大12件）
  * MONTHLY_REVIEW_0 〜 MONTHLY_REVIEW_11 に個別保存。最古を削除してシフト。
+ * @param {string} text
+ * @param {string} [yearMonth] - 対象年月 "2026年11月"（省略時は保存日の年月。翌月に再試行した場合も対象月で保存するため指定する）
  */
-function saveLastMonthlyReview(text) {
+function saveLastMonthlyReview(text, yearMonth) {
   // 参照用（累積履歴の最新件がこちら）
   var safeTextForLast = (text || '').substring(0, LIMITS.PROPERTY_VALUE_MAX);
   PROPS.setProperty('LAST_MONTHLY_REVIEW', safeTextForLast);
@@ -495,7 +551,7 @@ function saveLastMonthlyReview(text) {
   var now = new Date();
   var entry = JSON.stringify({
     date: now.toLocaleDateString('ja-JP'),
-    yearMonth: now.getFullYear() + '年' + (now.getMonth() + 1) + '月',
+    yearMonth: yearMonth || (now.getFullYear() + '年' + (now.getMonth() + 1) + '月'),
     text: safeText
   });
 

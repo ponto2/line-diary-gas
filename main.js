@@ -44,6 +44,9 @@
  * @property {string[]} tags - タグ配列
  */
 
+/** この実行の開始時刻（GASは実行ごとにグローバルを評価し直すので、トリガー・Webhookどちらでも実行開始時刻になる） */
+const SCRIPT_STARTED_AT = Date.now();
+
 const PROPS = PropertiesService.getScriptProperties();
 
 const LINE_TOKEN = PROPS.getProperty('LINE_TOKEN');
@@ -62,14 +65,27 @@ const MOODS = ["🤩", "😊", "😐", "😰", "😡"];
 /** AI APIモデル設定（モデル更新時はここを変更） */
 const AI_MODELS = {
   gemini: {
-    /** レビュー生成用（品質優先・思考レベルは既定） */
+    /** レビュー生成用 */
     candidates: ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"],
+    /**
+     * レビュー生成時の思考レベル。未指定（モデル既定）だと長い入力で数分かかり、
+     * GASの実行時間上限（6分）を超えることがあるため明示する。
+     * 非対応のモデルでは指定なしで自動的に再試行する。
+     */
+    reviewThinkingLevel: "medium",
     /** 日記解析用（タイトル・気分・タグの分類のみ。速度優先・思考レベル low） */
     diaryAnalysisCandidates: ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
   },
   claude: {
     defaultText: "claude-sonnet-5-5",
-    longTermReview: "claude-opus-5-5"
+    longTermReview: "claude-opus-5-5",
+    /**
+     * 思考の深さ（low / medium / high / xhigh / max）。深いほど応答が遅くトークンも増える。
+     * 既定値はモデルで異なる（Sonnet 5.5: high、Opus 5.5: medium）ため明示する。
+     */
+    effort: "medium",
+    /** 出力トークンの上限（思考に使うトークンも含む） */
+    maxTokens: 16000
   }
 };
 /** Gemini APIモデル候補（優先順）: レビュー生成用 */
@@ -114,6 +130,14 @@ const LIMITS = {
   MONTHLY_REVIEW_WINDOW_MAX_DAYS: 63,
   /** 期末レビューの実行中フラグを「中断された」とみなすまでの時間（ミリ秒）: GASの最大実行時間6分より長く */
   REVIEW_RUN_STALE_MS: 10 * 60 * 1000,
+  /** 期末レビュー: 月末に完了しなかったレビューを、翌月の何日まで毎日再試行するか */
+  PERIOD_REVIEW_RETRY_DAYS: 7,
+  /** GASの1回の実行時間の上限（ミリ秒）: 6分 */
+  EXECUTION_TIME_MAX_MS: 6 * 60 * 1000,
+  /** 残り時間がこれより短いときは、新しいAI呼び出し（フォールバック含む）を始めない */
+  AI_CALL_MIN_REMAINING_MS: 2 * 60 * 1000,
+  /** 残り時間がこれより短いときは、次の期末レビューを始めずに次回のトリガーへ回す */
+  REVIEW_STEP_MIN_REMAINING_MS: 3 * 60 * 1000,
 };
 
 function doPost(e) {

@@ -317,19 +317,12 @@ function processContent(text, imageUrls, replyToken) {
         const flexContent = buildDiaryRecordFlex(result.data);
         replyFlexMessage(replyToken, "✅ 記録しました: " + (result.data.title || "無題"), flexContent, buildCommandQuickReply());
       } catch (e) {
-        console.error("Flex reply failed, attempting push fallback:", e);
+        console.error("Flex send failed, attempting text push:", e);
+        // テキストメッセージでフォールバック
         try {
-          // Fallback 1: Push Flex Message (if reply token expired but payload is valid)
-          const flexContent = buildDiaryRecordFlex(result.data);
-          pushFlexMessage("✅ 記録しました: " + (result.data.title || "無題"), flexContent, buildCommandQuickReply());
-        } catch (pushErr) {
-          console.error("Flex push failed, attempting text push:", pushErr);
-          // テキストメッセージでフォールバック
-          try {
-            pushLineMessage(`✅ 記録しました (Flex Error)\n\n${result.data.title || "無題"}\n\nエラー: ${pushErr.message}\n(詳細なJSONデータはNotionに保存しました)`);
-          } catch (textErr) {
-            console.error("Text push failed:", textErr);
-          }
+          pushLineMessage(`✅ 記録しました (Flex Error)\n\n${result.data.title || "無題"}\n\nエラー: ${e.message}\n(詳細なJSONデータはNotionに保存しました)`);
+        } catch (textErr) {
+          console.error("Text push failed:", textErr);
         }
       }
     }

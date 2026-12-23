@@ -209,7 +209,9 @@ function initStreakCache() {
 
 /**
  * Notion APIへのリクエスト共通ヘルパー（リトライ付き）
- * Rate Limit (429) 時は Exponential Backoff で自動リトライする
+ *
+ * 混雑（429・529）のときだけ、Notionが指定した時間を待って自動リトライする。
+ * ほかのエラーは処理が済んでいることもあり、送り直すと日記が二重に保存されるおそれがあるため、リトライしない。
  * @param {string} endpoint - APIエンドポイント（フルURLまたはパス）
  * @param {Object} [options] - { method, payload }
  * @param {number} [maxRetries=3] - 最大リトライ回数
@@ -239,16 +241,31 @@ function fetchNotionAPI(endpoint, options, maxRetries) {
       return JSON.parse(response.getContentText());
     }
 
-    // Rate Limit: リトライ（最終試行以外）
-    if (code === 429 && attempt < maxRetries) {
-      const waitMs = 1000 * Math.pow(2, attempt); // 1s, 2s, 4s
-      console.warn(`Notion Rate Limit (429): ${waitMs}ms後にリトライ (${attempt + 1}/${maxRetries})`);
-      Utilities.sleep(waitMs);
-      continue;
+    // 混雑: リトライ（最終試行以外）
+    if ((code === 429 || code === 529) && attempt < maxRetries) {
+      const waitMs = getRetryAfterMs(response) || 1000 * Math.pow(2, attempt); // 指定がなければ 1s, 2s, 4s
+      const remainingMs = getRemainingExecutionMs() - waitMs;
+      if (waitMs <= LIMITS.NOTION_RETRY_WAIT_MAX_MS && remainingMs >= LIMITS.NOTION_RETRY_MIN_REMAINING_MS) {
+        console.warn(`Notion混雑 (${code}): ${waitMs}ms後にリトライ (${attempt + 1}/${maxRetries})`);
+        Utilities.sleep(waitMs);
+        continue;
+      }
     }
 
     throw new Error(`Notion API Error (${code}): ${response.getContentText().substring(0, 200)}`);
   }
+}
+
+/**
+ * Retry-After ヘッダーで指定された待ち時間（ミリ秒）
+ * @param {GoogleAppsScript.URL_Fetch.HTTPResponse} response
+ * @returns {number} 指定がなければ 0
+ */
+function getRetryAfterMs(response) {
+  const headers = response.getHeaders();
+  // ヘッダー名の大文字・小文字は決まっていないため、区別せずに探す
+  const name = Object.keys(headers).find(key => key.toLowerCase() === 'retry-after');
+  return (parseInt(headers[name], 10) || 0) * 1000;
 }
 
 /**

@@ -5,6 +5,11 @@
 function analyzeWithGemini(text, imageBlob) {
   let errorLog = "";
   for (const model of DIARY_MODEL_CANDIDATES) {
+    // 実行時間の上限で強制終了されると、原文の保存も失敗の通知もできないため、その前に打ち切る
+    if (getRemainingExecutionMs() < LIMITS.AI_CALL_MIN_REMAINING_MS) {
+      errorLog += "実行時間の残りが少ないため、解析を打ち切りました\n";
+      break;
+    }
     try {
       return { success: true, data: callGeminiAPI(text, imageBlob, model) };
     } catch (e) {
@@ -40,7 +45,31 @@ function callGeminiAPI(text, imageBlob, modelName) {
 
   // Geminiレスポンスからテキストを取得しパース
   const rawText = extractGeminiText(json);
-  return JSON.parse(rawText);
+  return normalizeDiaryAnalysis(JSON.parse(rawText));
+}
+
+/**
+ * AIが返した解析結果を、Notionに保存できる形に整える
+ *
+ * 指示と違う形のまま送ると、Notionが受け付けず日記が保存されない。
+ * 題名を読み取れなければ例外を投げ、次のモデルで解析し直す（どのモデルでもだめなら原文のまま保存する）。
+ * @param {*} data - AIが返したJSON
+ * @returns {AnalysisResult}
+ * @throws {Error} 題名を読み取れない場合
+ */
+function normalizeDiaryAnalysis(data) {
+  const { title, mood, tags } = (Array.isArray(data) ? data[0] : data) || {};
+  if (typeof title !== 'string' || !title.trim()) throw new Error("AIの返答から題名を読み取れません");
+
+  // 配列でも「研究、開発」のような文字列でも読めるよう、文字列にしてから分ける
+  const names = String(tags).split(/[,、，\n]/).map(name => name.trim());
+  const knownTags = [...new Set(names)].filter(name => TAGS.includes(name));
+
+  return {
+    title: splitTextForNotion(title.trim(), LIMITS.DIARY_TITLE_MAX)[0],
+    mood: MOODS.find(emoji => String(mood).includes(emoji)) || "😐",
+    tags: knownTags.length > 0 ? knownTags : ["その他"]
+  };
 }
 
 /**

@@ -178,3 +178,107 @@ describe('返信の期限（受信から1分）', () => {
     assert.match(bot.delivered[0].text, /記録しました[^]*卒論の比較表作成/);
   });
 });
+
+describe('Notionが混雑しているときの保存', () => {
+  test('混雑（429・529）なら、指定された時間だけ待って送り直し、1件だけ保存する', () => {
+    for (const [code, header] of [[429, 'Retry-After'], [529, 'retry-after']]) {
+      const bot = createBot({ saveResponses: [{ code, headers: { [header]: '60' } }] });
+      bot.send(DIARY);
+      assert.deepEqual(bot.waits, [MINUTE], `HTTP ${code}`);
+      assert.equal(bot.pages.length, 1);
+      assert.deepEqual(bot.delivered.map(message => message.text), ['✅ 記録しました: 卒論の比較表作成']);
+    }
+  });
+
+  test('待ち時間の指定がなければ、間隔を延ばしながら3回まで送り直す', () => {
+    const bot = createBot({ saveResponses: Array(4).fill({ code: 429 }) });
+    bot.send(DIARY);
+    assert.deepEqual(bot.waits, [1000, 2000, 4000]);
+    assert.equal(bot.pages.length, 0);
+    assert.match(bot.delivered[0].text, /保存されていません/);
+  });
+
+  test('1分を超えて待つよう指定されたときは、待たずに保存できなかったことを知らせる', () => {
+    const bot = createBot({ saveResponses: [{ code: 429, headers: { 'Retry-After': '61' } }] });
+    bot.send(DIARY);
+    assert.deepEqual(bot.waits, []);
+    assert.match(bot.delivered[0].text, /保存されていません/);
+  });
+
+  test('待つと実行時間（6分）が残りわずかになるときも、待たずに知らせる', () => {
+    const bot = createBot({ geminiMs: 250 * 1000, saveResponses: [{ code: 429, headers: { 'Retry-After': '60' } }] });
+    bot.send(DIARY);
+    assert.deepEqual(bot.waits, []);
+    assert.match(bot.delivered[0].text, /保存されていません/);
+  });
+
+  test('混雑以外のエラーは、保存済みかもしれないので送り直さない', () => {
+    const bot = createBot({ saveResponses: [{ code: 502 }] });
+    bot.send(DIARY);
+    assert.equal(bot.saveAttempts, 1);
+    assert.match(bot.delivered[0].text, /保存されていません/);
+  });
+});
+
+describe('日記を解析したAIの返答の形', () => {
+  const save = (...answers) => {
+    const bot = createBot({ gemini: index => answers[Math.min(index, answers.length - 1)] });
+    bot.send(DIARY);
+    assert.equal(bot.pages.length, 1, '日記が1件保存される');
+    const { properties, children } = bot.pages[0];
+    return {
+      bot,
+      title: properties.Name.title[0].text.content,
+      mood: properties.Mood.select.name,
+      tags: properties.Tags.multi_select.map(tag => tag.name),
+      body: children.map(block => block.paragraph.rich_text[0].text.content).join('')
+    };
+  };
+
+  test('指示どおりの形なら、そのまま保存する', () => {
+    const { bot, title, mood, tags, body } = save(ANALYSIS);
+    assert.deepEqual({ title, mood, tags }, ANALYSIS);
+    assert.equal(body, DIARY);
+    assert.equal(bot.geminiRequests.length, 1);
+  });
+
+  for (const [name, answer, expected] of [
+    ['タグが文字列の', { ...ANALYSIS, tags: '研究、開発' }, ANALYSIS],
+    ['タグにカンマや空の値が混ざる', { ...ANALYSIS, tags: ['研究, 開発', '', null] }, ANALYSIS],
+    ['タグが重複する', { ...ANALYSIS, tags: ['研究', '開発', '研究'] }, ANALYSIS],
+    ['タグが一覧にない', { ...ANALYSIS, tags: ['卒論'] }, { ...ANALYSIS, tags: ['その他'] }],
+    ['タグがない', { title: ANALYSIS.title, mood: ANALYSIS.mood }, { ...ANALYSIS, tags: ['その他'] }],
+    ['気分に説明が付く', { ...ANALYSIS, mood: '😊 楽しい, 満足' }, ANALYSIS],
+    ['気分が一覧にない', { ...ANALYSIS, mood: '楽しい, 満足' }, { ...ANALYSIS, mood: '😐' }],
+    ['全体が配列の', [ANALYSIS], ANALYSIS],
+    ['題名が長すぎる', { ...ANALYSIS, title: `長${'😊'.repeat(1500)}` }, { ...ANALYSIS, title: `長${'😊'.repeat(49)}` }]
+  ]) {
+    test(`${name}ときは、形を整えて保存する`, () => {
+      const { title, mood, tags, body } = save(answer);
+      assert.deepEqual({ title, mood, tags }, expected);
+      assert.equal(body, DIARY);
+    });
+  }
+
+  for (const answer of [null, '"卒論"', {}, { ...ANALYSIS, title: ' ' }, { result: ANALYSIS }]) {
+    test(`題名を読み取れない（${JSON.stringify(answer)}）ときは、次のモデルで解析し直す`, () => {
+      const { bot, title, mood, tags } = save(answer, ANALYSIS);
+      assert.deepEqual({ title, mood, tags }, ANALYSIS);
+      assert.equal(bot.geminiRequests.length, 2);
+    });
+  }
+
+  test('どのモデルでも読み取れないときは、原文のまま保存して知らせる', () => {
+    const { bot, body } = save({});
+    assert.ok(body.endsWith(`【原文】\n${DIARY}`));
+    assert.match(bot.delivered[0].text, /原文をNotionに保存しました/);
+  });
+
+  test('解析し直すと実行時間（6分）を超えそうなときは、打ち切って原文のまま保存する', () => {
+    const bot = createBot({ geminiMs: 130 * 1000, gemini: () => ({}) });
+    bot.send(DIARY);
+    assert.equal(bot.geminiRequests.length, 2);   // 3回目を呼ぶと6分30秒かかり、保存する前に強制終了される
+    assert.equal(bot.pages.length, 1);
+    assert.match(bot.delivered[0].text, /原文をNotionに保存しました/);
+  });
+});

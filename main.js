@@ -97,6 +97,8 @@ const DIARY_MODEL_CANDIDATES = AI_MODELS.gemini.diaryAnalysisCandidates;
 const LIMITS = {
   /** Notion rich_text 1要素あたりの最大文字数（本文はこの長さごとに分割して保存） */
   NOTION_BODY_MAX: 2000,
+  /** 日記の題名の最大文字数（AIには20文字以内と指示している。極端に長いとNotionに保存できない） */
+  DIARY_TITLE_MAX: 100,
   /** LINE テキストメッセージの最大文字数 */
   LINE_TEXT_MAX: 5000,
   /** 週次レビュー蓄積の保持件数 */
@@ -134,6 +136,10 @@ const LIMITS = {
   PERIOD_REVIEW_RETRY_DAYS: 7,
   /** GASの1回の実行時間の上限（ミリ秒）: 6分 */
   EXECUTION_TIME_MAX_MS: 6 * 60 * 1000,
+  /** Notionの混雑時に1回で待つ最大時間（ミリ秒）: これより長く待つよう指定されたら、待たずに失敗とする */
+  NOTION_RETRY_WAIT_MAX_MS: 60 * 1000,
+  /** Notionの混雑で待つと残り時間がこれより短くなるときは、待たない（保存できなかったことを知らせる時間を残す） */
+  NOTION_RETRY_MIN_REMAINING_MS: 60 * 1000,
   /** 残り時間がこれより短いときは、新しいAI呼び出し（フォールバック含む）を始めない */
   AI_CALL_MIN_REMAINING_MS: 2 * 60 * 1000,
   /** 残り時間がこれより短いときは、次の期末レビューを始めずに次回のトリガーへ回す */

@@ -10,7 +10,6 @@
  * @param {Date} [recordedAt] - 日記の日時（省略時は現在）
  */
 function saveToNotion(data, bodyText, imageUrls, recordedAt) {
-  const url = 'https://api.notion.com/v1/pages';
   const urls = (Array.isArray(imageUrls) ? imageUrls : [imageUrls]).filter(Boolean);
 
   // ブロック作成: 画像リンクがある場合は本文より先頭に配置
@@ -59,20 +58,7 @@ function saveToNotion(data, bodyText, imageUrls, recordedAt) {
     children: childrenBlocks
   };
 
-  const response = UrlFetchApp.fetch(url, {
-    method: 'post',
-    headers: {
-      'Authorization': `Bearer ${NOTION_TOKEN}`,
-      'Content-Type': 'application/json',
-      'Notion-Version': '2022-06-28'
-    },
-    payload: JSON.stringify(payload),
-    muteHttpExceptions: true
-  });
-  const code = response.getResponseCode();
-  if (code !== 200) {
-    throw new Error(`Notion保存エラー (${code}): ${response.getContentText().substring(0, 200)}`);
-  }
+  fetchNotionAPI('/v1/pages', { payload: payload });
 }
 
 /**

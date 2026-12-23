@@ -46,19 +46,6 @@ function pushMessages(messages) {
 }
 
 /**
- * LINE Flex Messageプッシュ送信
- */
-function pushFlexMessage(altText, flexContents, quickReply) {
-  const msg = {
-    type: 'flex',
-    altText: altText,
-    contents: flexContents
-  };
-  if (quickReply) msg.quickReply = quickReply;
-  pushMessages([msg]);
-}
-
-/**
  * LINE返信送信 (Reply API)
  * @param {string} replyToken
  * @param {string} text
@@ -124,24 +111,35 @@ function buildPhotoQuickReply() {
 }
 
 /**
- * 汎用: 複数メッセージを返信する関数
+ * 汎用: 複数メッセージを返信する関数（返信できなければ、同じ内容を本人にプッシュ送信する）
+ *
+ * 返信トークンは受信から1分以内に使う必要があり、AIの生成などに時間がかかると返信できないことがある。
+ * プッシュは無料メッセージ通数に数えられる（返信は数えられない）ため、必ず返信を先に試す。
+ * @param {string} replyToken
+ * @param {Object[]} messages - 最大5件
+ * @throws {Error} プッシュ送信もできなかった場合
  */
 function replyMessages(replyToken, messages) {
   const url = "https://api.line.me/v2/bot/message/reply";
-  const response = UrlFetchApp.fetch(url, {
-    method: 'post',
-    headers: {
-      'Authorization': `Bearer ${LINE_TOKEN}`,
-      'Content-Type': 'application/json'
-    },
-    payload: JSON.stringify({
-      replyToken: replyToken,
-      messages: messages
-    }),
-    muteHttpExceptions: true
-  });
+  try {
+    const response = UrlFetchApp.fetch(url, {
+      method: 'post',
+      headers: {
+        'Authorization': `Bearer ${LINE_TOKEN}`,
+        'Content-Type': 'application/json'
+      },
+      payload: JSON.stringify({
+        replyToken: replyToken,
+        messages: messages
+      }),
+      muteHttpExceptions: true
+    });
 
-  if (response.getResponseCode() !== 200) {
-    throw new Error(`LINE Reply Error: ${response.getContentText()}`);
+    if (response.getResponseCode() !== 200) {
+      throw new Error(`LINE Reply Error: ${response.getContentText()}`);
+    }
+  } catch (e) {
+    console.warn("返信できないため、プッシュ送信に切り替えます:", e);
+    pushMessages(messages);
   }
 }

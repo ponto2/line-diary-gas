@@ -83,10 +83,12 @@ function normalizeDiaryAnalysis(data) {
  * @throws {Error} HTTPエラー時
  */
 function fetchGeminiGenerateContent(modelName, parts, generationConfig, thinkingLevel) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${GEMINI_API_KEY}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
   const fetchWithConfig = config => UrlFetchApp.fetch(url, {
     method: 'post',
     contentType: 'application/json',
+    // キーをURLに入れると、通信エラーの文面に載って実行ログ・Notion・LINEに残るおそれがあるため、ヘッダーで送る
+    headers: { 'x-goog-api-key': GEMINI_API_KEY },
     payload: JSON.stringify({ contents: [{ parts: parts }], generationConfig: config }),
     muteHttpExceptions: true
   });

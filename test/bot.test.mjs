@@ -282,3 +282,25 @@ describe('日記を解析したAIの返答の形', () => {
     assert.match(bot.delivered[0].text, /原文をNotionに保存しました/);
   });
 });
+
+describe('GeminiのAPIキー', () => {
+  test('URLに入れず、ヘッダーで送る', () => {
+    const bot = createBot();
+    bot.send(DIARY);
+    bot.send('/review');
+    assert.equal(bot.geminiRequests.length, 2);
+    for (const { url, headers } of bot.geminiRequests) {
+      assert.ok(!url.includes(API_KEY), 'URLにキーがない');
+      assert.equal(headers['x-goog-api-key'], API_KEY);
+    }
+  });
+
+  test('通信エラーの文面にURLが載っても、Notionの記録やLINEの通知にキーが残らない', () => {
+    const bot = createBot({ gemini: (index, url) => new Error(`Address unavailable: ${url}`) });
+    bot.send(DIARY);
+    bot.send('/review');
+    const recorded = JSON.stringify([bot.pages, bot.delivered]);
+    assert.match(recorded, /Address unavailable/);
+    assert.ok(!recorded.includes(API_KEY), '記録と通知にキーがない');
+  });
+});

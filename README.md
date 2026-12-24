@@ -11,8 +11,9 @@ Google Gemini API を活用し、送信内容から「タイトル」「気分�
 * **Notion自動同期:** LINEのメッセージ（テキスト・画像）をNotionのデータベースに自動で蓄積。
 * **AI解析 (Gemini):** 日記の本文や画像をAIが解析し、適切な「タイトル」「気分アイコン」「タグ」を自動で付与。モデルはフォールバック対応（`gemini-3-flash-preview` → `gemini-3.1-flash-lite-preview`）。
 * **混雑時の再送:** Notionが混雑しているときは、待ってから自動で送り直します。保存できなかったときはLINEでお知らせします。
+* **重複の防止:** LINEの都合で同じメッセージがもう一度届いても、記録するのは1回だけです。
 * **画像管理:** 送信された写真はGoogle Driveに保存され、Notionには閲覧用のDriveリンクが自動記載されます。
-* **写真+テキスト結合:** 写真を送信した後にテキストを送ると、1つの日記エントリとして結合記録されます（最後の写真から30分以内）。複数枚の写真もまとめて1件になります。テキストなしでもQuick Replyからワンタップで写真日記として記録可能です。写真だけ送って30分以上たった場合は、写真を送った時刻の日記として記録されます。
+* **写真+テキスト結合:** 写真を送信した後にテキストを送ると、1つの日記エントリとして結合記録されます（最後の写真から30分以内）。複数枚の写真もまとめて1件になり、「写真」タグが自動で付きます。テキストなしでもQuick Replyからワンタップで写真日記として記録可能です。写真だけ送って30分以上たった場合は、写真を送った時刻の日記として記録されます。
 * **本人専用:** `LINE_USER_ID` に設定したユーザー以外からのメッセージは無視します（友だち追加した第三者が日記を読んだり書き込んだりすることはできません）。
 * **Flex Message応答:** 記録成功時にタイトル・ムード・タグをカード形式で返信。
 
@@ -42,7 +43,7 @@ LINEのトーク画面から以下のコマンドを送信して操作できま�
 | `/monthly` | 📆 月次レビューをオンデマンドで生成 |
 | `/onthisday` | 🕰️ 過去の同じ日（最大5年前まで）の日記を表示 |
 | `/random` | 🎲 ランダムに過去の日記を1件表示 |
-| `/search` `/search キーワード` | 🔍 検索モードを開始、またはタイトル・タグ・本文から過去の日記を検索（新しい順に最大5件） |
+| `/search` `/search キーワード` | 🔍 検索モードを開始、またはタイトル・タグ・本文から過去の日記を検索（新しい順に最大5件）。本文を調べるのは新しい60件ほどで、それより前の日記はタイトルとタグだけを調べます |
 | `/saveimage` | 📷 待機中の写真をそのまま写真日記として記録 |
 | `/help` | 📖 コマンド一覧を表示 |
 
@@ -109,7 +110,7 @@ GASエディタの「プロジェクトの設定（歯車アイコン）」 > �
 
 > **💡 自動管理されるプロパティ**
 > 以下のプロパティはボットが自動で管理するため、手動設定は不要です。
-> `STREAK_COUNT`, `STREAK_LAST_DATE`, `STREAK_START_DATE`, `STREAK_TOTAL_DAYS`, `DIARY_START_DATE`, `PENDING_IMAGE`, `SEARCH_MODE`, `LAST_WEEKLY_REVIEW`, `LAST_WEEKLY_REVIEW_AT`, `WEEKLY_REVIEW_COUNT`, `WEEKLY_REVIEW_0`〜`4`, `LAST_MONTHLY_REVIEW`, `LAST_MONTHLY_REVIEW_AT`, `MONTHLY_REVIEW_COUNT`, `MONTHLY_REVIEW_0`〜`11`, `LAST_HALFYEAR_REVIEW`, `HALFYEAR_REVIEW_COUNT`, `HALFYEAR_REVIEW_0`〜`1`, `LAST_ANNUAL_REVIEW`, `REVIEW_DONE_MONTHLY`, `REVIEW_DONE_HALFYEAR`, `REVIEW_DONE_ANNUAL`, `REVIEW_RUN_STARTED_AT`
+> `STREAK_COUNT`, `STREAK_LAST_DATE`, `STREAK_START_DATE`, `STREAK_TOTAL_DAYS`, `DIARY_START_DATE`, `PENDING_IMAGE`, `SEARCH_MODE`, `RECEIVED_EVENT_IDS`, `LAST_WEEKLY_REVIEW`, `LAST_WEEKLY_REVIEW_AT`, `WEEKLY_REVIEW_COUNT`, `WEEKLY_REVIEW_0`〜`4`, `LAST_MONTHLY_REVIEW`, `LAST_MONTHLY_REVIEW_AT`, `MONTHLY_REVIEW_COUNT`, `MONTHLY_REVIEW_0`〜`11`, `LAST_HALFYEAR_REVIEW`, `HALFYEAR_REVIEW_COUNT`, `HALFYEAR_REVIEW_0`〜`1`, `LAST_ANNUAL_REVIEW`, `REVIEW_DONE_MONTHLY`, `REVIEW_DONE_HALFYEAR`, `REVIEW_DONE_ANNUAL`, `REVIEW_RUN_STARTED_AT`
 
 ### 5. Notionデータベースの設定（重要）
 Notionデータベースを新規作成し、以下のプロパティ名と選択肢を**一字一句正確に**設定してください。これらが一致していないと保存に失敗します。
@@ -129,6 +130,7 @@ Notionデータベースを新規作成し、以下のプロパティ名と選�
 > 2. `prompts.js` 内の `buildDiaryAnalysisPrompt()`（AIへの指示定義）
 >
 > AIが `TAGS` にないタグを付けた場合、そのタグは保存されません（ほかに合うタグがなければ「その他」になります）。
+> `写真` と `その他` は、ボットが自動で付けることがあるので、変更せずに残してください。
 
 ※ Notionインテグレーションを、対象のデータベースページに「コネクト（接続）」することを忘れないでください。
 

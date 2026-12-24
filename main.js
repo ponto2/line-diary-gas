@@ -99,6 +99,8 @@ const LIMITS = {
   NOTION_BODY_MAX: 2000,
   /** 日記の題名の最大文字数（AIには20文字以内と指示している。極端に長いとNotionに保存できない） */
   DIARY_TITLE_MAX: 100,
+  /** AIの解析に失敗したとき、本文の冒頭からタイトルにする文字数（AIへの指示と同じ20文字） */
+  FALLBACK_TITLE_MAX: 20,
   /** LINE テキストメッセージの最大文字数 */
   LINE_TEXT_MAX: 5000,
   /** 週次レビュー蓄積の保持件数 */
@@ -118,14 +120,16 @@ const LIMITS = {
   ONTHISDAY_YEARS: 5,
   /** /search で返す最大件数（LINEの一括返信上限に合わせる） */
   SEARCH_RESULT_MAX: 5,
-  /** /search で新しい順に走査する最大ページ数 */
-  SEARCH_SCAN_LIMIT: 60,
+  /** /search で本文まで調べる最大件数（本文は1件ずつ読み込むため、増やすと返信の期限の1分に間に合わなくなる） */
+  SEARCH_BODY_MAX: 60,
   /** 検索モードのタイムアウト（ミリ秒）: 10分 */
   SEARCH_MODE_TIMEOUT: 10 * 60 * 1000,
   /** 写真待機のタイムアウト（ミリ秒）: 最後の写真から30分 */
   PENDING_IMAGE_TIMEOUT: 30 * 60 * 1000,
   /** 1件の日記にまとめる待機写真の最大枚数 */
   PENDING_IMAGE_MAX: 20,
+  /** 受け取ったWebhookイベントのIDを残す件数（同じイベントがもう一度届いたことを見分けるため） */
+  RECEIVED_EVENTS_MAX: 100,
   /** 週次レビュー: 前回の集計終了時刻から続けて集計する最大日数（超えたら直近7日分に戻す） */
   WEEKLY_REVIEW_WINDOW_MAX_DAYS: 15,
   /** 月次レビュー: 前回の集計終了時刻から続けて集計する最大日数（超えたら当月1日からに戻す） */
@@ -180,6 +184,10 @@ function doPost(e) {
       console.warn(`LINE_USER_ID と一致しない送信元のイベントを無視しました: ${event.source?.type} ${event.source?.userId || ''}`);
       return;
     }
+    if (!claimEvent(event)) {
+      console.warn(`同じイベントがもう一度届いたため、無視しました: ${event.webhookEventId}`);
+      return;
+    }
     const msg = event.message;
     const replyToken = event.replyToken;
     let failMessage = "⚠️ エラーが発生しました。しばらくしてからもう一度お試しください。";
@@ -193,7 +201,7 @@ function doPost(e) {
           const command = text.trim();
           const commandLower = command.toLowerCase();
           // コマンド: /saveimage は待機画像をハンドラ側で処理するのでスキップ
-          if (commandLower !== '/saveimage') {
+          if (getCommandName(command) !== '/saveimage') {
             const taken = takePendingImage();
             if (taken) {
               finalizeTakenPendingImage(taken);
@@ -299,6 +307,29 @@ function isOwnerEvent(event) {
   return !!LINE_USER_ID && event.source?.type === 'user' && event.source.userId === LINE_USER_ID;
 }
 
+/**
+ * イベントの処理を始めてよいか（同じイベントをすでに受け取っていれば false）
+ *
+ * LINEは同じイベントを2回以上届けることがあり（Webhookの再送がオフでも起こりうる）、IDで見分けるよう案内している。
+ * 前の処理が終わらないうちに届いても重ならないよう、処理を始める前にロックの中で記録する。
+ * @param {Object} event - LINE Webhookイベント
+ * @returns {boolean}
+ */
+function claimEvent(event) {
+  try {
+    return withScriptLock(() => {
+      const ids = (PROPS.getProperty('RECEIVED_EVENT_IDS') || '').split(',').filter(Boolean);
+      if (ids.includes(event.webhookEventId)) return false;
+      PROPS.setProperty('RECEIVED_EVENT_IDS', ids.concat(event.webhookEventId).slice(-LIMITS.RECEIVED_EVENTS_MAX).join(','));
+      return true;
+    });
+  } catch (e) {
+    // 重複かどうか分からないときは処理する（日記が2件になるより、記録されないほうが困る）
+    console.error("受け取ったイベントの確認に失敗:", e);
+    return true;
+  }
+}
+
 // ============================================================
 // メイン処理
 // ============================================================
@@ -313,20 +344,27 @@ function isOwnerEvent(event) {
 function processContent(text, imageUrls, replyToken) {
   const recordedAt = new Date();
   const result = analyzeWithGemini(text, null);
+  // 解析に失敗したときは、本文の最初の行をタイトルにする
+  const data = result.success ? result.data : {
+    title: splitTextForNotion(text.trim().split("\n")[0], LIMITS.FALLBACK_TITLE_MAX)[0],
+    mood: "😐",
+    tags: ["その他"]
+  };
+  if (imageUrls.length > 0) data.tags = addPhotoTag(data.tags);
 
   if (result.success) {
-    saveToNotion(result.data, text, imageUrls, recordedAt);
+    saveToNotion(data, text, imageUrls, recordedAt);
     afterDiarySaved(recordedAt);
     // Notion保存成功をFlex Messageで返信
     if (replyToken) {
       try {
-        const flexContent = buildDiaryRecordFlex(result.data);
-        replyFlexMessage(replyToken, "✅ 記録しました: " + (result.data.title || "無題"), flexContent, buildCommandQuickReply());
+        const flexContent = buildDiaryRecordFlex(data);
+        replyFlexMessage(replyToken, "✅ 記録しました: " + (data.title || "無題"), flexContent, buildCommandQuickReply());
       } catch (e) {
         console.error("Flex send failed, attempting text push:", e);
         // テキストメッセージでフォールバック
         try {
-          pushLineMessage(`✅ 記録しました (Flex Error)\n\n${result.data.title || "無題"}\n\nエラー: ${e.message}\n(詳細なJSONデータはNotionに保存しました)`);
+          pushLineMessage(`✅ 記録しました (Flex Error)\n\n${data.title || "無題"}\n\nエラー: ${e.message}\n(詳細なJSONデータはNotionに保存しました)`);
         } catch (textErr) {
           console.error("Text push failed:", textErr);
         }
@@ -335,7 +373,7 @@ function processContent(text, imageUrls, replyToken) {
   } else {
     // 失敗時
     saveToNotion(
-      { title: "📷 写真日記", mood: "😐", tags: ["その他"] },
+      data,
       `⚠️ AI解析失敗\n\n【エラー】\n${result.error}\n\n【原文】\n${text}`,
       imageUrls,
       recordedAt
@@ -349,6 +387,16 @@ function processContent(text, imageUrls, replyToken) {
       }
     }
   }
+}
+
+/**
+ * 写真付きの日記のタグに「写真」を加える（AIには本文だけを渡すので、写真があることはAIには分からない）
+ * 「その他」は、ほかに合うタグがないときだけ使うタグなので外す。
+ * @param {string[]} tags
+ * @returns {string[]}
+ */
+function addPhotoTag(tags) {
+  return [...new Set([...tags, "写真"])].filter(tag => tag !== "その他");
 }
 
 /**

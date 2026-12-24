@@ -7,7 +7,7 @@
  * LINEで "/" から始まるテキストを受信した際に呼ばれる
  */
 function handleCommand(text, replyToken) {
-  const cmd = text.split(/\s+/)[0].toLowerCase();
+  const cmd = getCommandName(text);
 
   switch (cmd) {
     case '/help':
@@ -62,6 +62,11 @@ function handleCommand(text, replyToken) {
       replyFlexMessage(replyToken, "不明なコマンドです", buildUnknownCommandFlex(cmd), buildCommandQuickReply());
       break;
   }
+}
+
+/** コマンド名（最初の語）を小文字で返す。例: "/Search 研究" → "/search" */
+function getCommandName(text) {
+  return text.split(/\s+/)[0].toLowerCase();
 }
 
 /**
@@ -352,19 +357,29 @@ function executeSearchQuery(query, replyToken) {
     return;
   }
 
-  const results = searchLogsFromNotion(safeQuery);
-  if (results.length === 0) {
-    replyLineMessage(replyToken, "🔍 「" + safeQuery + "」に一致する記録は見つかりませんでした。", buildCommandQuickReply());
+  const { logs, titleOnlyFrom, unreadCount } = searchLogsFromNotion(safeQuery);
+  // 調べていない本文があれば、その範囲を知らせる
+  const notes = [];
+  if (titleOnlyFrom) notes.push(`※ ${titleOnlyFrom}以前の日記は、タイトルとタグだけを調べました（本文は調べていません）。`);
+  if (unreadCount > 0) notes.push(`※ 本文を読み込めなかった日記が${unreadCount}件あります。`);
+
+  if (logs.length === 0) {
+    const notFound = "🔍 「" + safeQuery + "」に一致する記録は見つかりませんでした。";
+    replyLineMessage(replyToken, [notFound].concat(notes).join("\n"), buildCommandQuickReply());
     return;
   }
 
-  const messages = results.map(function (log, i) {
+  const messages = logs.map(function (log, i) {
     return {
       type: "flex",
       altText: "🔍 検索結果: " + log.title,
-      contents: buildPastLogFlex(log, "🔍 検索結果 " + (i + 1) + "/" + results.length)
+      contents: buildPastLogFlex(log, "🔍 検索結果 " + (i + 1) + "/" + logs.length)
     };
   });
+  // 一度に返信できるのは5件までなので、結果が5件あるときは付けない
+  if (notes.length > 0 && messages.length < LIMITS.SEARCH_RESULT_MAX) {
+    messages.push({ type: "text", text: notes.join("\n") });
+  }
   messages[messages.length - 1].quickReply = buildCommandQuickReply();
   replyMessages(replyToken, messages);
 }

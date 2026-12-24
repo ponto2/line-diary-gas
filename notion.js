@@ -226,81 +226,65 @@ function fetchLogsByDateRange(start, end, includeBody) {
 
 /**
  * キーワードで日記を検索する。
- * 新しい順に一定件数を走査し、タイトル・タグ・本文のいずれかに一致するログを返す。
+ * 新しい順に、タイトルとタグはすべての日記を、本文は SEARCH_BODY_MAX 件までを調べる。
  * @param {string} keyword
- * @returns {Array<DiaryLog>}
+ * @returns {{logs: Array<DiaryLog>, titleOnlyFrom: string|null, unreadCount: number}}
+ *   logs: 一致した日記（最大 SEARCH_RESULT_MAX 件）
+ *   titleOnlyFrom: 本文を調べていない日記のうち、最も新しいものの日付（なければ null）
+ *   unreadCount: 本文を読み込めなかった日記の件数
  */
 function searchLogsFromNotion(keyword) {
+  const found = { logs: [], titleOnlyFrom: null, unreadCount: 0 };
   const query = normalizeSearchText(keyword);
-  if (!query) return [];
+  if (!query) return found;
 
-  const url = `https://api.notion.com/v1/databases/${NOTION_DB_ID}/query`;
-  const results = [];
-  let scanned = 0;
-  let hasMore = true;
-  let nextCursor = undefined;
+  const matches = text => normalizeSearchText(text).includes(query);
+  let bodyCount = 0;
+  let nextCursor = null;
 
-  while (hasMore && scanned < LIMITS.SEARCH_SCAN_LIMIT && results.length < LIMITS.SEARCH_RESULT_MAX) {
-    const remaining = LIMITS.SEARCH_SCAN_LIMIT - scanned;
+  do {
     const payload = {
       sorts: [{ property: "Date", direction: "descending" }],
-      page_size: Math.min(remaining, 20)
+      page_size: 100
     };
     if (nextCursor) payload.start_cursor = nextCursor;
+    const data = fetchNotionAPI(`/v1/databases/${NOTION_DB_ID}/query`, { payload: payload });
 
-    const response = UrlFetchApp.fetch(url, {
-      method: 'post',
-      headers: {
-        'Authorization': `Bearer ${NOTION_TOKEN}`,
-        'Content-Type': 'application/json',
-        'Notion-Version': '2022-06-28'
-      },
-      payload: JSON.stringify(payload),
-      muteHttpExceptions: true
-    });
-
-    if (response.getResponseCode() !== 200) {
-      throw new Error(`Notion検索エラー: ${response.getContentText().substring(0, 200)}`);
-    }
-
-    const data = JSON.parse(response.getContentText());
-    const pages = data.results || [];
-    scanned += pages.length;
-    hasMore = data.has_more === true;
-    nextCursor = data.next_cursor;
-
-    for (const page of pages) {
-      if (results.length >= LIMITS.SEARCH_RESULT_MAX) break;
-
+    for (const page of data.results || []) {
       const props = page.properties;
       const tags = (props["Tags"]?.multi_select || []).map(t => t.name);
       const title = props["Name"]?.title?.[0]?.plain_text || "無題";
-      const metaText = normalizeSearchText([title].concat(tags).join(" "));
+      const d = new Date(props["Date"]?.date?.start || page.created_time);
+      const date = d.toLocaleDateString("ja-JP");
+      const matched = matches([title].concat(tags).join(" "));
 
-      let bodyResult = null;
-      let matched = metaText.indexOf(query) !== -1;
+      if (!matched && bodyCount >= LIMITS.SEARCH_BODY_MAX) {
+        found.titleOnlyFrom = found.titleOnlyFrom || date;
+        continue;
+      }
+
+      const content = fetchPageBodyAndImageUrl(page.id);
       if (!matched) {
-        bodyResult = fetchPageBodyAndImageUrl(page.id);
-        matched = normalizeSearchText(bodyResult.body).indexOf(query) !== -1;
+        bodyCount++;
+        if (content.failed) found.unreadCount++;
+        if (content.failed || !matches(content.body)) continue;
       }
 
-      if (matched) {
-        if (!bodyResult) bodyResult = fetchPageBodyAndImageUrl(page.id);
-        const d = new Date(props["Date"]?.date?.start || page.created_time);
-        results.push({
-          date: d.toLocaleDateString("ja-JP"),
-          time: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
-          title: title,
-          mood: props["Mood"]?.select?.name || "😐",
-          tags: tags,
-          body: bodyResult.body,
-          imageUrl: bodyResult.imageUrl
-        });
-      }
+      found.logs.push({
+        date: date,
+        time: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
+        title: title,
+        mood: props["Mood"]?.select?.name || "😐",
+        tags: tags,
+        body: content.body,
+        imageUrl: content.imageUrl
+      });
+      if (found.logs.length >= LIMITS.SEARCH_RESULT_MAX) return found;
     }
-  }
+    nextCursor = data.has_more ? data.next_cursor : null;
+  } while (nextCursor);
 
-  return results;
+  return found;
 }
 
 function normalizeSearchText(text) {
@@ -311,7 +295,7 @@ function normalizeSearchText(text) {
  * Notionページの本文テキストとDrive画像URLを取得
  * リンクブロック（Google Drive）は本文から除外し、imageUrlとして返す
  * @param {string} pageId - NotionページID
- * @returns {{body: string, imageUrl: string|null}}
+ * @returns {{body: string, imageUrl: string|null, failed: (boolean|undefined)}} 読み込めなければ failed が true
  */
 function fetchPageBodyAndImageUrl(pageId) {
   try {
@@ -347,7 +331,7 @@ function fetchPageBodyAndImageUrl(pageId) {
     return { body: text || "(本文なし)", imageUrl: imageUrl };
   } catch (e) {
     console.error(`本文取得エラー (${pageId}):`, e);
-    return { body: "(取得失敗)", imageUrl: null };
+    return { body: "(取得失敗)", imageUrl: null, failed: true };
   }
 }
 

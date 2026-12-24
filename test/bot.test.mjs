@@ -351,6 +351,51 @@ describe('日記を解析したAIの返答の形', () => {
   });
 });
 
+describe('AIの解析に失敗したときのタイトルとタグ', () => {
+  const failAnalysis = () => new Error('Service unavailable');
+
+  for (const [name, text, title] of [
+    ['短い本文は、そのままタイトルにする', '比較表を作った。', '比較表を作った。'],
+    ['長い本文は、最初の20文字をタイトルにする', '朝から研究室に行って比較表を作り直した。夜はBotを直した。', '朝から研究室に行って比較表を作り直した。'],
+    ['改行があれば、最初の行をタイトルにする', '\n比較表を作った。\n夜はBotを直した。', '比較表を作った。'],
+    ['絵文字の途中では切らない', `楽${'😊'.repeat(15)}`, `楽${'😊'.repeat(9)}`]
+  ]) {
+    test(name, () => {
+      const bot = createBot({ gemini: failAnalysis });
+      bot.send(text);
+      const page = readPage(bot.pages[0]);
+      assert.deepEqual([page.title, page.tags], [title, ['その他']]);
+      assert.ok(page.body.endsWith(`【原文】\n${text}`));
+    });
+  }
+
+  test('写真付きの日記には「写真」タグを付ける', () => {
+    const bot = createBot({ gemini: failAnalysis });
+    bot.sendPhoto();
+    bot.send('比較表を作った。');
+    const page = readPage(bot.pages[0]);
+    assert.deepEqual([page.title, page.tags, page.photos.length], ['比較表を作った。', ['写真'], 1]);
+  });
+});
+
+describe('写真付きの日記のタグ', () => {
+  for (const [name, tags, expected] of [
+    ['AIが付けていなければ「写真」を足す', ['研究', '開発'], ['研究', '開発', '写真']],
+    ['AIが付けていれば「写真」を重ねない', ['写真', '食事'], ['写真', '食事']],
+    ['「その他」は、ほかに合うタグがないときだけなので「写真」に替える', ['その他'], ['写真']]
+  ]) {
+    test(name, () => {
+      const bot = createBot({ gemini: () => ({ ...ANALYSIS, tags }) });
+      bot.sendPhoto();
+      bot.send(DIARY);
+      assert.equal(bot.pages.length, 1);
+      assert.deepEqual(readPage(bot.pages[0]), { ...ANALYSIS, tags: expected, photos: ['https://drive.google.com/uc?export=view&id=photo-1'], body: DIARY });
+      const card = JSON.stringify(bot.delivered.at(-1).messages[0].contents);
+      assert.deepEqual(TAGS.filter(tag => card.includes(`"${tag}"`)).sort(), [...expected].sort(), '返信のカードにも同じタグが並ぶ');
+    });
+  }
+});
+
 describe('/search で調べる範囲', () => {
   const NOT_FOUND = '🔍 「味噌ラーメン」に一致する記録は見つかりませんでした。';
   const TITLE_ONLY = '※ 2026/10/10以前の日記は、タイトルとタグだけを調べました（本文は調べていません）。';   // 61件目の日付

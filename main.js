@@ -99,6 +99,8 @@ const LIMITS = {
   NOTION_BODY_MAX: 2000,
   /** 日記の題名の最大文字数（AIには20文字以内と指示している。極端に長いとNotionに保存できない） */
   DIARY_TITLE_MAX: 100,
+  /** AIの解析に失敗したとき、本文の冒頭からタイトルにする文字数（AIへの指示と同じ20文字） */
+  FALLBACK_TITLE_MAX: 20,
   /** LINE テキストメッセージの最大文字数 */
   LINE_TEXT_MAX: 5000,
   /** 週次レビュー蓄積の保持件数 */
@@ -342,20 +344,27 @@ function claimEvent(event) {
 function processContent(text, imageUrls, replyToken) {
   const recordedAt = new Date();
   const result = analyzeWithGemini(text, null);
+  // 解析に失敗したときは、本文の最初の行をタイトルにする
+  const data = result.success ? result.data : {
+    title: splitTextForNotion(text.trim().split("\n")[0], LIMITS.FALLBACK_TITLE_MAX)[0],
+    mood: "😐",
+    tags: ["その他"]
+  };
+  if (imageUrls.length > 0) data.tags = addPhotoTag(data.tags);
 
   if (result.success) {
-    saveToNotion(result.data, text, imageUrls, recordedAt);
+    saveToNotion(data, text, imageUrls, recordedAt);
     afterDiarySaved(recordedAt);
     // Notion保存成功をFlex Messageで返信
     if (replyToken) {
       try {
-        const flexContent = buildDiaryRecordFlex(result.data);
-        replyFlexMessage(replyToken, "✅ 記録しました: " + (result.data.title || "無題"), flexContent, buildCommandQuickReply());
+        const flexContent = buildDiaryRecordFlex(data);
+        replyFlexMessage(replyToken, "✅ 記録しました: " + (data.title || "無題"), flexContent, buildCommandQuickReply());
       } catch (e) {
         console.error("Flex send failed, attempting text push:", e);
         // テキストメッセージでフォールバック
         try {
-          pushLineMessage(`✅ 記録しました (Flex Error)\n\n${result.data.title || "無題"}\n\nエラー: ${e.message}\n(詳細なJSONデータはNotionに保存しました)`);
+          pushLineMessage(`✅ 記録しました (Flex Error)\n\n${data.title || "無題"}\n\nエラー: ${e.message}\n(詳細なJSONデータはNotionに保存しました)`);
         } catch (textErr) {
           console.error("Text push failed:", textErr);
         }
@@ -364,7 +373,7 @@ function processContent(text, imageUrls, replyToken) {
   } else {
     // 失敗時
     saveToNotion(
-      { title: "📷 写真日記", mood: "😐", tags: ["その他"] },
+      data,
       `⚠️ AI解析失敗\n\n【エラー】\n${result.error}\n\n【原文】\n${text}`,
       imageUrls,
       recordedAt
@@ -378,6 +387,16 @@ function processContent(text, imageUrls, replyToken) {
       }
     }
   }
+}
+
+/**
+ * 写真付きの日記のタグに「写真」を加える（AIには本文だけを渡すので、写真があることはAIには分からない）
+ * 「その他」は、ほかに合うタグがないときだけ使うタグなので外す。
+ * @param {string[]} tags
+ * @returns {string[]}
+ */
+function addPhotoTag(tags) {
+  return [...new Set([...tags, "写真"])].filter(tag => tag !== "その他");
 }
 
 /**

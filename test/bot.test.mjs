@@ -17,20 +17,29 @@ const SOURCES = fs.readdirSync(ROOT)
 
 const START = new Date('2026-12-10T12:00:00+09:00').getTime();
 const MINUTE = 60 * 1000;
+const DAY = 24 * 60 * MINUTE;
 const OWNER = 'U-owner';
 const API_KEY = 'fake-gemini-key';
 const ANALYSIS = { title: '卒論の比較表作成', mood: '😊', tags: ['研究', '開発'] };
 const DIARY = '比較表を作った。夜はBotを直した。';
-const SAVED_LOG = {
-  id: 'page-1',
-  created_time: '2026-12-09T12:00:00.000Z',
-  properties: {
-    Name: { title: [{ plain_text: '昨日の日記' }] },
-    Mood: { select: { name: '😊' } },
-    Tags: { multi_select: [{ name: '研究' }] },
-    Date: { date: { start: '2026-12-09T12:00:00.000Z' } }
-  }
-};
+const TAGS = ['研究', '開発', '学習', '趣味', '健康', '資産', '食事', '外出', '写真', 'その他'];
+
+/** Notionにある日記を作る（1日1件、昨日から過去へ） */
+const makeDiaries = (count, change = () => ({})) => Array.from({ length: count }, (_, index) => ({
+  title: `日記${index}`, tags: ['研究'], body: '本文', date: START - (index + 1) * DAY, ...change(index)
+}));
+
+/** Notionに保存した内容を、確かめやすい形にする */
+function readPage({ properties, children }) {
+  const parts = children.flatMap(block => block.paragraph.rich_text.map(({ text }) => text));
+  return {
+    title: properties.Name.title[0].text.content,
+    mood: properties.Mood.select.name,
+    tags: properties.Tags.multi_select.map(tag => tag.name),
+    photos: parts.filter(text => text.link).map(text => text.link.url),
+    body: parts.filter(text => !text.link && text.content !== '🔗 ').map(text => text.content).join('')
+  };
+}
 
 /**
  * 偽のLINE・Gemini・Notionにつながったボットを作る
@@ -39,8 +48,12 @@ const SAVED_LOG = {
  * @param {function(number, string): *} [options.gemini] - n回目（0始まり）の返答。Errorを返すと通信エラーになる
  * @param {Array<{code: number, headers?: Object}>} [options.saveResponses] - Notionへの保存に対する応答（使い切ったら200）
  * @param {boolean} [options.rejectFlex] - LINEがFlex Messageを受け付けない
+ * @param {Array<{title: string, tags: string[], body: string|null, date: number}>} [options.diaries] - Notionにある日記（新しい順）。bodyがnullなら読み込めない
+ * @param {number} [options.lockTimeouts] - ロックを取れずに時間切れになる回数（最初から数えて）
  */
-function createBot({ geminiMs = 1000, gemini = () => ANALYSIS, saveResponses = [], rejectFlex = false } = {}) {
+function createBot({
+  geminiMs = 1000, gemini = () => ANALYSIS, saveResponses = [], rejectFlex = false, diaries = makeDiaries(1), lockTimeouts = 0
+} = {}) {
   let now = START;
   const properties = new Map(Object.entries({
     LINE_TOKEN: 'fake-line-token', LINE_USER_ID: OWNER, NOTION_TOKEN: 'fake-notion-token', NOTION_DB_ID: 'db',
@@ -48,7 +61,17 @@ function createBot({ geminiMs = 1000, gemini = () => ANALYSIS, saveResponses = [
   }));
   const replyTokens = new Map();   // 未使用の返信トークン → 発行した時刻
   const responses = saveResponses.slice();
-  const bot = { delivered: [], geminiRequests: [], saveAttempts: 0, pages: [], waits: [] };
+  const savedPages = diaries.map(({ title, tags, date }, index) => ({
+    id: `page-${index}`,
+    properties: {
+      Name: { title: [{ plain_text: title }] },
+      Mood: { select: { name: '😊' } },
+      Tags: { multi_select: tags.map(name => ({ name })) },
+      Date: { date: { start: new Date(date).toISOString() } }
+    }
+  }));
+  const lock = { held: false, timeouts: lockTimeouts, waiting: [] };
+  const bot = { delivered: [], geminiRequests: [], saveAttempts: 0, pages: [], waits: [], bodyReads: 0, photos: 0, onFirstWrite: null };
 
   const respond = (code, body, headers = {}) => ({
     getResponseCode: () => code,
@@ -56,6 +79,7 @@ function createBot({ geminiMs = 1000, gemini = () => ANALYSIS, saveResponses = [
     getHeaders: () => headers
   });
   const deliver = (via, messages) => {
+    if (messages.length > 5) return respond(400, { message: 'Size must be between 1 and 5' });
     if (rejectFlex && messages.some(message => message.type === 'flex')) return respond(400, { message: 'Invalid flex' });
     bot.delivered.push({ via, messages, text: messages.map(message => message.text || message.altText).join('\n') });
     return respond(200, {});
@@ -89,11 +113,44 @@ function createBot({ geminiMs = 1000, gemini = () => ANALYSIS, saveResponses = [
       if (code === 200) bot.pages.push(body);
       return respond(code, { object: code === 200 ? 'page' : 'error' }, headers);
     }
-    if (url.startsWith('https://api.notion.com/v1/databases/')) return respond(200, { results: [SAVED_LOG], has_more: false });
-    if (url.startsWith('https://api.notion.com/v1/blocks/')) {
-      return respond(200, { results: [{ type: 'paragraph', paragraph: { rich_text: [{ plain_text: '本文' }] } }] });
+    if (url === 'https://api.notion.com/v1/databases/db/query') {
+      const sorted = body.sorts?.[0].direction === 'descending' ? savedPages : savedPages.toReversed();
+      const start = Number(body.start_cursor || 0);
+      const end = start + Math.min(body.page_size || 100, 100);   // 1回に返すのは100件まで
+      const hasMore = end < sorted.length;
+      return respond(200, { results: sorted.slice(start, end), has_more: hasMore, next_cursor: hasMore ? String(end) : null });
+    }
+    if (url.startsWith('https://api.notion.com/v1/blocks/page-')) {
+      bot.bodyReads++;
+      const text = diaries[parseInt(url.split('page-')[1], 10)].body;
+      if (text === null) return respond(502, { object: 'error' });
+      return respond(200, { results: [{ type: 'paragraph', paragraph: { rich_text: [{ plain_text: text }] } }] });
+    }
+    if (url.startsWith('https://api-data.line.me/v2/bot/message/')) {
+      return { ...respond(200, {}), getBlob: () => ({ setName: name => name }) };
     }
     throw new Error(`想定していない通信先: ${url}`);
+  }
+
+  function acquireLock() {
+    if (lock.timeouts > 0) {
+      lock.timeouts--;
+      throw new Error('Lock timeout');
+    }
+    assert.ok(!lock.held, 'ロックを取ったまま、もう一度取ろうとしない');
+    lock.held = true;
+    return true;
+  }
+  function releaseLock() {
+    lock.held = false;
+    lock.waiting.splice(0).forEach(run => run());
+  }
+  /** 最初の書き込みの直前に、別の実行を割り込ませる（ロック中なら、ロックが空くまで待たせる） */
+  function runAnotherExecution() {
+    const run = bot.onFirstWrite;
+    bot.onFirstWrite = null;
+    if (run && lock.held) lock.waiting.push(run);
+    else if (run) run();
   }
 
   /** GASと同じく、実行のたびに全ファイルを読み込み直してから関数を呼ぶ */
@@ -106,13 +163,19 @@ function createBot({ geminiMs = 1000, gemini = () => ANALYSIS, saveResponses = [
       Date: BotDate,
       console: { log() {}, info() {}, warn() {}, error() {} },
       UrlFetchApp: { fetch },
-      Utilities: { sleep: ms => { bot.waits.push(ms); now += ms; } },
-      LockService: { getScriptLock: () => ({ waitLock() {}, tryLock: () => true, releaseLock() {} }) },
+      Utilities: { sleep: ms => { bot.waits.push(ms); now += ms; }, formatDate: () => '20261210_120000' },
+      Session: { getScriptTimeZone: () => 'Asia/Tokyo' },
+      DriveApp: { getFolderById: () => ({ createFile: () => ({ getId: () => `photo-${++bot.photos}` }) }) },
+      LockService: { getScriptLock: () => ({ waitLock: acquireLock, tryLock: acquireLock, releaseLock }) },
       ContentService: { createTextOutput: text => text },
       PropertiesService: {
         getScriptProperties: () => ({
           getProperty: key => (properties.has(key) ? properties.get(key) : null),
-          setProperty: (key, value) => { properties.set(key, String(value)); },
+          setProperty: (key, value) => {
+            assert.ok(Buffer.byteLength(String(value)) <= 9 * 1024, `${key} が1つの値の上限（9KB）を超えない`);
+            runAnotherExecution();
+            properties.set(key, String(value));
+          },
           deleteProperty: key => { properties.delete(key); }
         })
       }
@@ -121,13 +184,25 @@ function createBot({ geminiMs = 1000, gemini = () => ANALYSIS, saveResponses = [
     return context[functionName](...args);
   }
 
-  /** 本人がLINEでテキストを送る */
-  bot.send = text => {
-    const replyToken = `reply-token-${now}`;
-    replyTokens.set(replyToken, now);
-    const event = { type: 'message', replyToken, timestamp: now, source: { type: 'user', userId: OWNER }, message: { type: 'text', text } };
+  let lastEvent = null;
+  const receive = event => {
+    lastEvent = event;
     execute('doPost', { parameter: {}, postData: { contents: JSON.stringify({ events: [event] }) } });
   };
+  let eventCount = 0;
+  const sendMessage = message => {
+    const id = ++eventCount;
+    replyTokens.set(`reply-token-${id}`, now);
+    receive({
+      type: 'message', webhookEventId: String(id).padStart(26, '0'), deliveryContext: { isRedelivery: false }, replyToken: `reply-token-${id}`,
+      timestamp: now, source: { type: 'user', userId: OWNER }, message: { id: `message-${id}`, ...message }
+    });
+  };
+  /** 本人がLINEでテキストや写真を送る */
+  bot.send = text => sendMessage({ type: 'text', text });
+  bot.sendPhoto = () => sendMessage({ type: 'image' });
+  /** LINEが、最後のメッセージをもう一度届ける（再送の印のほかは、最初と同じ内容になる） */
+  bot.redeliver = () => receive({ ...lastEvent, deliveryContext: { isRedelivery: true } });
   return bot;
 }
 
@@ -225,14 +300,7 @@ describe('日記を解析したAIの返答の形', () => {
     const bot = createBot({ gemini: index => answers[Math.min(index, answers.length - 1)] });
     bot.send(DIARY);
     assert.equal(bot.pages.length, 1, '日記が1件保存される');
-    const { properties, children } = bot.pages[0];
-    return {
-      bot,
-      title: properties.Name.title[0].text.content,
-      mood: properties.Mood.select.name,
-      tags: properties.Tags.multi_select.map(tag => tag.name),
-      body: children.map(block => block.paragraph.rich_text[0].text.content).join('')
-    };
+    return { bot, ...readPage(bot.pages[0]) };
   };
 
   test('指示どおりの形なら、そのまま保存する', () => {

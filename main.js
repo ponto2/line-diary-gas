@@ -66,7 +66,7 @@ const MOODS = ["🤩", "😊", "😐", "😰", "😡"];
 const AI_MODELS = {
   gemini: {
     /** レビュー生成用 */
-    candidates: ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"],
+    candidates: ["gemini-helium", "gemini-3.6-flash", "gemini-3.5-flash-lite"],
     /**
      * レビュー生成時の思考レベル。未指定（モデル既定）だと長い入力で数分かかり、
      * GASの実行時間上限（6分）を超えることがあるため明示する。
@@ -74,7 +74,7 @@ const AI_MODELS = {
      */
     reviewThinkingLevel: "medium",
     /** 日記解析用（タイトル・気分・タグの分類のみ。速度優先・思考レベル low） */
-    diaryAnalysisCandidates: ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
+    diaryAnalysisCandidates: ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-helium"]
   },
   claude: {
     defaultText: "claude-sonnet-5-5",

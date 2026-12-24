@@ -139,3 +139,33 @@ function callGeminiForText(prompt, modelName) {
   const json = fetchGeminiGenerateContent(modelName, [{ text: prompt }], {}, AI_MODELS.gemini.reviewThinkingLevel);
   return extractGeminiText(json);
 }
+
+/**
+ * 動作確認用（GASエディタから手動実行）
+ * レビュー生成用と日記解析用の候補モデルに、本番と同じ呼び方で短い入力を送り、結果と所要時間をログに出す。
+ * 「成功」と出たモデルは、そのプロジェクトの無料枠（または有料枠）で使える状態。
+ * 入力が短いので、所要時間は実際のレビュー生成（1週間〜1年分の日記を読む）よりずっと短く出る。
+ */
+function testGeminiApi() {
+  if (!GEMINI_API_KEY) {
+    console.log('GEMINI_API_KEY が未設定です');
+    return;
+  }
+  const tryModel = (label, model, call) => {
+    const startedAt = Date.now();
+    try {
+      const result = call();
+      console.log(`[${label}][${model}] 成功（${formatElapsedSeconds(startedAt)}秒）: ${result}`);
+    } catch (e) {
+      console.error(`[${label}][${model}] 失敗（${formatElapsedSeconds(startedAt)}秒）: ${e.message}`);
+    }
+  };
+
+  // レビュー生成と同じ思考レベル（AI_MODELS.gemini.reviewThinkingLevel）で、テキストを返せるか
+  MODEL_CANDIDATES.forEach(model => tryModel('レビュー', model,
+    () => callGeminiForText('「OK」とだけ返してください。', model)));
+
+  // 日記解析と同じ JSON 指定・思考レベル low で、題名・気分・タグを読み取れるか
+  DIARY_MODEL_CANDIDATES.forEach(model => tryModel('日記解析', model,
+    () => JSON.stringify(callGeminiAPI('今日は研究室で実験をして、帰りに少し散歩した。', null, model))));
+}

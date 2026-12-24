@@ -251,6 +251,8 @@ GASエディタ左メニューの「トリガー（時計アイコン）」か�
 1. [Google AI Studio](https://aistudio.google.com/app/apikey) にアクセス。
 2. 左上の「Get API key」をクリック。
 3. 「Create API key」をクリックし、「Create API key in new project」を選択。
+
+> **💡** 設定後、GASエディタで **`testGeminiApi`** を実行すると、レビュー生成用と日記解析用の候補モデル（`main.js` の `AI_MODELS.gemini`）それぞれに短い入力を送り、使えるかどうかと所要時間を実行ログに出します。無料枠で使えるモデルはプロジェクトごとに違うため、モデルを更新したときにも確認してください。
 </details>
 
 <details>

@@ -118,8 +118,8 @@ const LIMITS = {
   ONTHISDAY_YEARS: 5,
   /** /search で返す最大件数（LINEの一括返信上限に合わせる） */
   SEARCH_RESULT_MAX: 5,
-  /** /search で新しい順に走査する最大ページ数 */
-  SEARCH_SCAN_LIMIT: 60,
+  /** /search で本文まで調べる最大件数（本文は1件ずつ読み込むため、増やすと返信の期限の1分に間に合わなくなる） */
+  SEARCH_BODY_MAX: 60,
   /** 検索モードのタイムアウト（ミリ秒）: 10分 */
   SEARCH_MODE_TIMEOUT: 10 * 60 * 1000,
   /** 写真待機のタイムアウト（ミリ秒）: 最後の写真から30分 */

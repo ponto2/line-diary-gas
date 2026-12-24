@@ -351,6 +351,56 @@ describe('日記を解析したAIの返答の形', () => {
   });
 });
 
+describe('/search で調べる範囲', () => {
+  const NOT_FOUND = '🔍 「味噌ラーメン」に一致する記録は見つかりませんでした。';
+  const TITLE_ONLY = '※ 2026/10/10以前の日記は、タイトルとタグだけを調べました（本文は調べていません）。';   // 61件目の日付
+  const search = (diaries, keyword = '味噌ラーメン') => {
+    const bot = createBot({ diaries });
+    bot.send(`/search ${keyword}`);
+    assert.equal(bot.delivered.length, 1);
+    const { messages } = bot.delivered[0];
+    assert.ok(messages.at(-1).quickReply, '最後のメッセージにボタンが付く');
+    return { bot, texts: messages.map(message => message.text || message.altText) };
+  };
+
+  test('古い日記も、タイトルかタグが合えば見つける', () => {
+    const byTitle = search(makeDiaries(250, index => (index === 249 ? { title: '駅前の味噌ラーメン' } : {})));
+    assert.deepEqual(byTitle.texts, ['🔍 検索結果: 駅前の味噌ラーメン', TITLE_ONLY]);
+    const byTag = search(makeDiaries(250, index => (index === 249 ? { tags: ['外出', '食事'] } : {})), '食事');
+    assert.deepEqual(byTag.texts, ['🔍 検索結果: 日記249', TITLE_ONLY]);
+  });
+
+  test('本文は新しい60件まで調べ、それより前を調べていないことを知らせる', () => {
+    const withBodyAt = target => makeDiaries(61, index => (index === target ? { body: '夜は味噌ラーメン。' } : {}));
+    assert.deepEqual(search(withBodyAt(59)).texts, ['🔍 検索結果: 日記59', TITLE_ONLY]);
+    const { bot, texts } = search(withBodyAt(60));
+    assert.deepEqual(texts, [`${NOT_FOUND}\n${TITLE_ONLY}`]);
+    assert.equal(bot.bodyReads, 60);
+  });
+
+  test('すべての本文を調べたときは、見つからなかったことだけを知らせる', () => {
+    assert.deepEqual(search(makeDiaries(60)).texts, [NOT_FOUND]);
+    assert.deepEqual(search([]).texts, [NOT_FOUND]);
+  });
+
+  test('本文を読み込めなかった日記があれば、その件数を知らせる', () => {
+    const unreadable = makeDiaries(3, index => (index > 0 ? { body: null } : {}));
+    assert.deepEqual(search(unreadable).texts, [`${NOT_FOUND}\n※ 本文を読み込めなかった日記が2件あります。`]);
+    assert.deepEqual(search(unreadable, '失敗').texts, ['🔍 「失敗」に一致する記録は見つかりませんでした。\n※ 本文を読み込めなかった日記が2件あります。']);
+  });
+
+  test('新しい順に5件見つかったら、そこで終える', () => {
+    const { bot, texts } = search(makeDiaries(250, () => ({ tags: ['味噌ラーメン'] })));
+    assert.deepEqual(texts, [0, 1, 2, 3, 4].map(index => `🔍 検索結果: 日記${index}`));
+    assert.equal(bot.bodyReads, 5);
+  });
+
+  test('5件そろったら、一度に返信できるのは5件までなので、結果だけを知らせる', () => {
+    const { texts } = search(makeDiaries(250, index => (index < 4 || index === 249 ? { tags: ['味噌ラーメン'] } : {})));
+    assert.deepEqual(texts, [0, 1, 2, 3, 249].map(index => `🔍 検索結果: 日記${index}`));
+  });
+});
+
 describe('LINEが同じメッセージをもう一度届けたとき', () => {
   test('記録したあとに届いても、記録も返信も増えない', () => {
     const bot = createBot();

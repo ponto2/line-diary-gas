@@ -126,6 +126,8 @@ const LIMITS = {
   PENDING_IMAGE_TIMEOUT: 30 * 60 * 1000,
   /** 1件の日記にまとめる待機写真の最大枚数 */
   PENDING_IMAGE_MAX: 20,
+  /** 受け取ったWebhookイベントのIDを残す件数（同じイベントがもう一度届いたことを見分けるため） */
+  RECEIVED_EVENTS_MAX: 100,
   /** 週次レビュー: 前回の集計終了時刻から続けて集計する最大日数（超えたら直近7日分に戻す） */
   WEEKLY_REVIEW_WINDOW_MAX_DAYS: 15,
   /** 月次レビュー: 前回の集計終了時刻から続けて集計する最大日数（超えたら当月1日からに戻す） */
@@ -178,6 +180,10 @@ function doPost(e) {
       // 友だち追加した第三者などからのイベント。日記の閲覧・書き込みをさせないため何もしない
       // （LINE_USER_ID の設定ミスに気づけるよう、送信元IDをログに残す）
       console.warn(`LINE_USER_ID と一致しない送信元のイベントを無視しました: ${event.source?.type} ${event.source?.userId || ''}`);
+      return;
+    }
+    if (!claimEvent(event)) {
+      console.warn(`同じイベントがもう一度届いたため、無視しました: ${event.webhookEventId}`);
       return;
     }
     const msg = event.message;
@@ -297,6 +303,29 @@ function doPost(e) {
  */
 function isOwnerEvent(event) {
   return !!LINE_USER_ID && event.source?.type === 'user' && event.source.userId === LINE_USER_ID;
+}
+
+/**
+ * イベントの処理を始めてよいか（同じイベントをすでに受け取っていれば false）
+ *
+ * LINEは同じイベントを2回以上届けることがあり（Webhookの再送がオフでも起こりうる）、IDで見分けるよう案内している。
+ * 前の処理が終わらないうちに届いても重ならないよう、処理を始める前にロックの中で記録する。
+ * @param {Object} event - LINE Webhookイベント
+ * @returns {boolean}
+ */
+function claimEvent(event) {
+  try {
+    return withScriptLock(() => {
+      const ids = (PROPS.getProperty('RECEIVED_EVENT_IDS') || '').split(',').filter(Boolean);
+      if (ids.includes(event.webhookEventId)) return false;
+      PROPS.setProperty('RECEIVED_EVENT_IDS', ids.concat(event.webhookEventId).slice(-LIMITS.RECEIVED_EVENTS_MAX).join(','));
+      return true;
+    });
+  } catch (e) {
+    // 重複かどうか分からないときは処理する（日記が2件になるより、記録されないほうが困る）
+    console.error("受け取ったイベントの確認に失敗:", e);
+    return true;
+  }
 }
 
 // ============================================================

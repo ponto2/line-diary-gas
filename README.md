@@ -11,6 +11,7 @@ Google Gemini API を活用し、送信内容から「タイトル」「気分�
 * **Notion自動同期:** LINEのメッセージ（テキスト・画像）をNotionのデータベースに自動で蓄積。
 * **AI解析 (Gemini):** 日記の本文や画像をAIが解析し、適切な「タイトル」「気分アイコン」「タグ」を自動で付与。モデルはフォールバック対応（`gemini-3-flash-preview` → `gemini-3.1-flash-lite-preview`）。
 * **混雑時の再送:** Notionが混雑しているときは、待ってから自動で送り直します。保存できなかったときはLINEでお知らせします。
+* **重複の防止:** LINEの都合で同じメッセージがもう一度届いても、記録するのは1回だけです。
 * **画像管理:** 送信された写真はGoogle Driveに保存され、Notionには閲覧用のDriveリンクが自動記載されます。
 * **写真+テキスト結合:** 写真を送信した後にテキストを送ると、1つの日記エントリとして結合記録されます（最後の写真から30分以内）。複数枚の写真もまとめて1件になります。テキストなしでもQuick Replyからワンタップで写真日記として記録可能です。写真だけ送って30分以上たった場合は、写真を送った時刻の日記として記録されます。
 * **本人専用:** `LINE_USER_ID` に設定したユーザー以外からのメッセージは無視します（友だち追加した第三者が日記を読んだり書き込んだりすることはできません）。
@@ -109,7 +110,7 @@ GASエディタの「プロジェクトの設定（歯車アイコン）」 > �
 
 > **💡 自動管理されるプロパティ**
 > 以下のプロパティはボットが自動で管理するため、手動設定は不要です。
-> `STREAK_COUNT`, `STREAK_LAST_DATE`, `STREAK_START_DATE`, `STREAK_TOTAL_DAYS`, `DIARY_START_DATE`, `PENDING_IMAGE`, `SEARCH_MODE`, `LAST_WEEKLY_REVIEW`, `LAST_WEEKLY_REVIEW_AT`, `WEEKLY_REVIEW_COUNT`, `WEEKLY_REVIEW_0`〜`4`, `LAST_MONTHLY_REVIEW`, `LAST_MONTHLY_REVIEW_AT`, `MONTHLY_REVIEW_COUNT`, `MONTHLY_REVIEW_0`〜`11`, `LAST_HALFYEAR_REVIEW`, `HALFYEAR_REVIEW_COUNT`, `HALFYEAR_REVIEW_0`〜`1`, `LAST_ANNUAL_REVIEW`, `REVIEW_DONE_MONTHLY`, `REVIEW_DONE_HALFYEAR`, `REVIEW_DONE_ANNUAL`, `REVIEW_RUN_STARTED_AT`
+> `STREAK_COUNT`, `STREAK_LAST_DATE`, `STREAK_START_DATE`, `STREAK_TOTAL_DAYS`, `DIARY_START_DATE`, `PENDING_IMAGE`, `SEARCH_MODE`, `RECEIVED_EVENT_IDS`, `LAST_WEEKLY_REVIEW`, `LAST_WEEKLY_REVIEW_AT`, `WEEKLY_REVIEW_COUNT`, `WEEKLY_REVIEW_0`〜`4`, `LAST_MONTHLY_REVIEW`, `LAST_MONTHLY_REVIEW_AT`, `MONTHLY_REVIEW_COUNT`, `MONTHLY_REVIEW_0`〜`11`, `LAST_HALFYEAR_REVIEW`, `HALFYEAR_REVIEW_COUNT`, `HALFYEAR_REVIEW_0`〜`1`, `LAST_ANNUAL_REVIEW`, `REVIEW_DONE_MONTHLY`, `REVIEW_DONE_HALFYEAR`, `REVIEW_DONE_ANNUAL`, `REVIEW_RUN_STARTED_AT`
 
 ### 5. Notionデータベースの設定（重要）
 Notionデータベースを新規作成し、以下のプロパティ名と選択肢を**一字一句正確に**設定してください。これらが一致していないと保存に失敗します。

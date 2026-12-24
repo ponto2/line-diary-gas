@@ -351,6 +351,72 @@ describe('日記を解析したAIの返答の形', () => {
   });
 });
 
+describe('LINEが同じメッセージをもう一度届けたとき', () => {
+  test('記録したあとに届いても、記録も返信も増えない', () => {
+    const bot = createBot();
+    bot.send(DIARY);
+    bot.redeliver();
+    assert.deepEqual([bot.pages.length, bot.delivered.length], [1, 1]);
+  });
+
+  test('記録している途中に届いても、記録も返信も増えない', () => {
+    let redelivered = false;
+    const bot = createBot({
+      gemini: () => {
+        if (!redelivered) {
+          redelivered = true;
+          bot.redeliver();
+        }
+        return ANALYSIS;
+      }
+    });
+    bot.send(DIARY);
+    assert.deepEqual([redelivered, bot.pages.length, bot.delivered.length], [true, 1, 1]);
+  });
+
+  test('ほぼ同時に届いても、記録も返信も増えない', () => {
+    const bot = createBot();
+    bot.onFirstWrite = bot.redeliver;
+    bot.send(DIARY);
+    assert.deepEqual([bot.onFirstWrite, bot.pages.length, bot.delivered.length], [null, 1, 1]);
+  });
+
+  test('保存できなかったと知らせたあとに届いても、記録しない（本人が送り直したものと重なるため）', () => {
+    const bot = createBot({ saveResponses: [{ code: 400 }] });
+    bot.send(DIARY);
+    bot.redeliver();
+    assert.deepEqual([bot.pages.length, bot.delivered.length], [0, 1]);
+  });
+
+  test('写真も1枚だけ保存する', () => {
+    const bot = createBot();
+    bot.sendPhoto();
+    bot.redeliver();
+    bot.send(DIARY);
+    assert.deepEqual([bot.photos, readPage(bot.pages[0]).photos.length], [1, 1]);
+  });
+
+  test('同じ文章でも、別のメッセージなら両方を記録する', () => {
+    const bot = createBot();
+    bot.send(DIARY);
+    bot.send(DIARY);
+    assert.equal(bot.pages.length, 2);
+  });
+
+  test('重複かどうかを確かめられないときは、記録を優先する', () => {
+    const bot = createBot({ lockTimeouts: 1 });
+    bot.send(DIARY);
+    assert.deepEqual([bot.pages.length, bot.delivered.map(message => message.text)], [1, ['✅ 記録しました: 卒論の比較表作成']]);
+  });
+
+  test('たくさん受け取ったあとでも、直前のメッセージの重複を見分ける', () => {
+    const bot = createBot();
+    for (let i = 0; i < 400; i++) bot.send('/help');
+    bot.redeliver();
+    assert.equal(bot.delivered.length, 400);
+  });
+});
+
 describe('GeminiのAPIキー', () => {
   test('URLに入れず、ヘッダーで送る', () => {
     const bot = createBot();

@@ -7,7 +7,7 @@
  * LINEで "/" から始まるテキストを受信した際に呼ばれる
  */
 function handleCommand(text, replyToken) {
-  const cmd = text.split(/\s+/)[0].toLowerCase();
+  const cmd = getCommandName(text);
 
   switch (cmd) {
     case '/help':
@@ -62,6 +62,11 @@ function handleCommand(text, replyToken) {
       replyFlexMessage(replyToken, "不明なコマンドです", buildUnknownCommandFlex(cmd), buildCommandQuickReply());
       break;
   }
+}
+
+/** コマンド名（最初の語）を小文字で返す。例: "/Search 研究" → "/search" */
+function getCommandName(text) {
+  return text.split(/\s+/)[0].toLowerCase();
 }
 
 /**

@@ -396,6 +396,46 @@ describe('写真付きの日記のタグ', () => {
   }
 });
 
+describe('写真を待っている間のコマンド', () => {
+  for (const command of ['/saveimage', '/SaveImage', '/saveimage お願い', '/saveimage　お願い', '/saveimage\nお願い']) {
+    test(`${JSON.stringify(command)} は写真だけの日記を記録し、知らせは1つだけ届く`, () => {
+      const bot = createBot();
+      bot.sendPhoto();
+      bot.send(command);
+      assert.deepEqual(bot.pages.map(page => readPage(page).tags), [['写真']]);
+      assert.deepEqual(bot.delivered.slice(1).map(message => message.text), ['📷 写真日記を記録しました']);
+    });
+  }
+
+  test('ほかのコマンドは、写真だけの日記を記録してから実行する', () => {
+    const bot = createBot();
+    bot.sendPhoto();
+    bot.send('/help');
+    assert.deepEqual(bot.pages.map(page => readPage(page).tags), [['写真']]);
+    assert.deepEqual(bot.delivered.slice(1).map(message => message.text), ['📷 待機中の写真を写真日記として記録しました', 'コマンド一覧']);
+  });
+});
+
+describe('検索モード', () => {
+  test('/search のあとに送った言葉で検索する', () => {
+    const bot = createBot();
+    bot.send('/search');
+    bot.send('研究');
+    assert.equal(bot.pages.length, 0);
+    assert.match(bot.delivered[1].text, /検索結果/);
+  });
+
+  for (const command of ['/help', '/search 研究', '/cancel']) {
+    test(`${command} を送ると終わり、次の文章は日記になる`, () => {
+      const bot = createBot();
+      bot.send('/search');
+      bot.send(command);
+      bot.send(DIARY);
+      assert.equal(bot.pages.length, 1);
+    });
+  }
+});
+
 describe('/search で調べる範囲', () => {
   const NOT_FOUND = '🔍 「味噌ラーメン」に一致する記録は見つかりませんでした。';
   const TITLE_ONLY = '※ 2026/10/10以前の日記は、タイトルとタグだけを調べました（本文は調べていません）。';   // 61件目の日付

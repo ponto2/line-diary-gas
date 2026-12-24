@@ -201,7 +201,7 @@ function doPost(e) {
           const command = text.trim();
           const commandLower = command.toLowerCase();
           // コマンド: /saveimage は待機画像をハンドラ側で処理するのでスキップ
-          if (commandLower !== '/saveimage') {
+          if (getCommandName(command) !== '/saveimage') {
             const taken = takePendingImage();
             if (taken) {
               finalizeTakenPendingImage(taken);
